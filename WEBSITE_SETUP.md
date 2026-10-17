@@ -1,13 +1,14 @@
 # HooligansBot website setup
 
-The website is a separate React/Vite frontend and Node 20/Express backend. The
-existing Python/FastAPI license service remains responsible for signing
-activation and check responses. The website backend only reads and writes its
-SQLite database; it does not call the Python service or use its RSA key.
+The website is a React/Vite frontend and Node 20/Express backend alongside the
+Python/FastAPI license service. Python remains responsible for signing
+activation and check responses. Node reads and writes the shared SQLite
+database, and proxies only `/api/activate` and `/api/check` to Python; it never
+uses the RSA private key.
 
 ## Shared database and deployment
 
-**The Python service (`server/app.py`) and this Node backend must use the same
+**The Python service (`website/app.py`) and this Node backend must use the same
 physical `licenses.db` file on the same host or shared mounted volume.** Run
 both as services on one VPS, or mount the same persistent volume into both
 services and set `LICENSE_DB_PATH` to that file in each process. They do not
@@ -37,7 +38,7 @@ Copy `website/.env.example` to `website/.env` and set:
 | `PORT` | Express listen port (default `3000`) |
 | `APP_URL` | Public frontend base URL used for Stripe return links |
 | `TRUST_PROXY` | Number of trusted reverse proxies; leave `0` for local development and set appropriately behind a proxy |
-| `LICENSE_DB_PATH` | Absolute path to the exact `licenses.db` used by `server/app.py` |
+| `LICENSE_DB_PATH` | Absolute path to the exact `licenses.db` used by `website/app.py` |
 | `STRIPE_SECRET_KEY` | Stripe secret API key; use a test key locally |
 | `STRIPE_WEBHOOK_SECRET` | Signing secret for the Stripe webhook endpoint |
 | `STRIPE_PRICE_3D`, `STRIPE_PRICE_7D`, `STRIPE_PRICE_30D`, `STRIPE_PRICE_365D` | The unique Stripe Price IDs for the four access durations |
@@ -49,9 +50,9 @@ The IP/email rate limiter is in memory and therefore only coordinates limits
 within one Node process. Run a single backend instance, or replace it with a
 shared store such as Redis before scaling out.
 
-For example, when the repository contains `server/licenses.db`, a local
+For example, when the repository contains `website/licenses.db`, a local
 Windows value can be an absolute path such as
-`C:\path\to\project\server\licenses.db`. Relative paths are resolved from the
+`C:\path\to\project\website\licenses.db`. Relative paths are resolved from the
 `website` directory. Never commit real API keys or secrets.
 
 ## Create the four Stripe Prices
@@ -78,8 +79,11 @@ eligible for retry.
 
 ## Run locally
 
-1. Initialize `server/licenses.db` by running the existing Python/FastAPI
-   service using its usual project instructions.
+1. In one terminal, from `website`, run the Python/FastAPI service with
+   `uvicorn app:app --host 127.0.0.1 --port 8443`. Its startup initializes
+   `licenses.db`; keep it running so the Express proxy can reach it. Set
+   `LICENSE_DB_PATH` and `PRIVATE_KEY_XML` in this terminal session first;
+   Python does not load `website/.env` automatically.
 2. In `website`, copy `.env.example` to `.env`, set `LICENSE_DB_PATH` to the
    same database file, and fill in Stripe test keys/prices plus Resend test
    credentials.
@@ -91,8 +95,9 @@ eligible for retry.
    CLI-provided signing secret as `STRIPE_WEBHOOK_SECRET`.
 5. To make a production frontend bundle, run `npm run build`. Start the Node
    backend with `npm start`; it serves the built frontend when
-   `website/frontend/dist` exists. Keep the Python service and Node process
-   pointed at the same persistent database file.
+   `frontend/dist` exists. Keep the Python service and Node process pointed at
+   the same persistent database file. For Railway, deploy both processes as
+   one service with the root Dockerfile; see [DEPLOY_RAILWAY.md](./DEPLOY_RAILWAY.md).
 
 ## License-key format and account policies
 

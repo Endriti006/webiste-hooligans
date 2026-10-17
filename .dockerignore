@@ -1,0 +1,12 @@
+.git
+**/node_modules
+**/dist
+**/__pycache__
+**/*.py[cod]
+**/.env
+**/.env.*
+!**/.env.example
+**/licenses.db
+**/licenses.db-*
+**/*.db-wal
+**/*.db-shm

@@ -1,0 +1,57 @@
+# HooligansBot license server
+
+## What this is
+A tiny FastAPI server with a SQLite database. It activates and re-checks license keys,
+and signs its responses with the same RSA private key `installer\generate-keys.ps1`
+generated (keys\private.xml on your dev machine). The plugin (LicenseCheck.cs) verifies
+those signatures with the PUBLIC key already embedded in it - it never talks to the
+database directly, only to this server.
+
+## Deployment
+The website, Express API, and Python license service share one SQLite file. For
+Railway, deploy this repository as **one service** from its root Dockerfile and
+attach one persistent volume; do not deploy the Python and Node processes as
+separate services. See [`../DEPLOY_RAILWAY.md`](../DEPLOY_RAILWAY.md) for the
+exact Railway configuration.
+
+The Python service needs `pycryptodome` to read the .NET-format private key;
+`pycryptodome==3.20.0` is already in `requirements.txt`.
+
+## Running locally for testing
+```
+pip install -r requirements.txt
+set PRIVATE_KEY_XML=<paste contents of keys\private.xml>      (Windows)
+export PRIVATE_KEY_XML="$(cat keys/private.xml)"               (macOS/Linux)
+uvicorn app:app --reload --port 8443
+```
+Then point LicenseCheck.cs's SERVER_URL at `http://localhost:8443` for local testing only -
+real customers must use HTTPS.
+
+## Selling a license
+```
+python admin.py create-key --days 7 --note "order #123, John on Discord"
+```
+prints a key like `AB12C-DE34F-GH56I-JK78L`. Send that to the customer. It locks itself to
+their PC the first time the game launches with it.
+
+Day/week/month/year tiers: `--days 3`, `--days 7`, `--days 30`, `--days 365` (only these four
+are accepted, matching what you asked for).
+
+## Managing licenses
+- `python admin.py list` - see every key, its status, hwid, expiry.
+- `python admin.py revoke KEY` - cut off access immediately (refund, chargeback, abuse).
+- `python admin.py reset-hwid KEY` - let a customer move the key to a new PC.
+- `python admin.py extend KEY --days 30` - add time to an existing key (renewal).
+
+## Backups
+`licenses.db` is a single SQLite file. Back it up regularly (it is the only record of who
+owns which key) - e.g. a daily copy to cloud storage.
+
+## Security notes
+- `keys\private.xml` must NEVER be committed to the repo, emailed, or put in the plugin/
+  installer. It only ever lives in this server's environment variable.
+- The admin.py commands are not exposed over HTTP; run them only on a machine with access
+  to the same licenses.db (SSH into the server, or run against a local copy for testing).
+- This design does not use HTTPS certificates directly - Render/Railway/Fly terminate TLS
+  for you. If you later self-host on a bare VPS, put nginx or Caddy in front for free
+  Let's Encrypt HTTPS.

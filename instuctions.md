@@ -1,30 +1,55 @@
-Prompt for the AI building the website - HooligansBot sales site (React + Node)
+# Prompt for the AI in Visual Studio - make this repo deployable as ONE Railway service
 
-Context: there is already a Python/FastAPI license server (server\app.py, server\admin.py, SQLite db licenses.db) that the game plugin talks to directly for activation - it signs responses with an RSA key and must NOT be rewritten or replaced. Build a SEPARATE Node/Express backend for the website that reads/writes the SAME licenses.db file (do not create a second database or duplicate the schema), plus a React frontend. The two backends only ever share the one SQLite file; they do not call each other over HTTP.
+Repo layout (confirmed): repo root has only a `website/` folder. Inside it:
+  website/package.json          (npm workspaces: backend, frontend)
+  website/backend/package.json, website/backend/src/*.js (Express API)
+  website/frontend/package.json, website/frontend/src/*.jsx (Vite/React, builds to website/frontend/dist)
+  website/app.py, website/admin.py, website/requirements.txt  (the Python license-activation server
+    the game plugin talks to - this is the FastAPI app with /api/activate and /api/check)
 
-Stack: React (Vite) frontend. Node 20 + Express backend, better-sqlite3 to read/write licenses.db (synchronous, avoids the concurrency issues node's async sqlite drivers have with a file also being written by the Python process - better-sqlite3 opens the file in WAL mode, which is safe for this low-volume use case). Stripe for payment. Any transactional email API (Postmark/Resend/SMTP) for delivering keys and login codes.
+Problem: Railway's build system (Railpack) looks at the repo root and finds nothing it
+recognizes (no package.json, Dockerfile, or start script at the top level), so the build fails
+with "Railpack could not determine how to build the app." Separately, Railway volumes cannot be
+attached to more than one service, so the Python process and the Node process MUST run inside
+the SAME Railway service so they can share one SQLite file (website/licenses.db, created
+automatically by both app.py's init_db() and the Node backend's migration).
 
-Shared code with server\admin.py
-Move gen_key() (the random KEY-KEY-KEY-KEY generator) and the day-tier validation (3/7/30/365) out of admin.py into a tiny shared reference (reimplement in JS to match the exact same format, since Node and Python can't literally share a function) - document the format clearly (uppercase letters+digits, 4 groups of 5, dash-separated) so both sides stay compatible.
-The Node backend inserts rows directly into the licenses table with the same columns server\app.py already defines (key, hwid NULL, status, expires_at, created_at, activated_at, last_seen_at, activation_count, note). Add an email column via a guarded migration (ALTER TABLE licenses ADD COLUMN email TEXT run once, check pragma table_info first).
-Node NEVER touches the RSA private key and never calls sign() - it only creates/reads rows. Signing only happens in server\app.py when the plugin calls /api/activate or /api/check.
-React pages
-Landing page - product description, the 4 tiers with prices (placeholders to fill in), Buy buttons, an install walkthrough, and a visible notice that this is third-party automation software used at the owner's own risk regarding the target game's rules, not affiliated with or endorsed by the game's developer.
-Checkout - redirect to Stripe Checkout (hosted page; the site never handles card numbers).
-Success page - "check your email for your key."
-Account page - email-based login (a short-lived code emailed on request, no passwords), shows the customer's own keys (masked to last 4 chars), status, expiry, a "move to a new PC" button, and a renew button back to Checkout.
-FAQ - reinstall/PC-change policy, expiry behavior, refund policy (define explicitly).
-Node/Express endpoints
-POST /api/stripe-webhook - verify the Stripe signature (STRIPE_WEBHOOK_SECRET) before doing anything. Map the Stripe Price ID to a day count via a small config object. Check the Stripe event ID against a processed_events table before creating a key, so a Stripe retry never issues a second key for the same payment (idempotency). Generate the key, insert the row (status active, hwid NULL, expires_at = now + days, email = customer's email), email it.
-POST /api/account/request-login {email} - generate a random 6-digit code, store it with a short expiry (e.g. 10 minutes) in a login_codes table, email it.
-POST /api/account/login {email, code} - verify, issue a short-lived signed session cookie (JWT with a server-only secret, e.g. 1 hour) scoped to that email.
-GET /api/account/licenses (reads the session cookie) - only rows where email matches.
-POST /api/account/reset-hwid (reads the session cookie) - only on a key belonging to that email; rate-limit to once per 24h per key, since this is the "move to a new PC" escape hatch and must not become a way around the one-PC-per-key rule.
-Rate-limit request-login and reset-hwid per IP and per email (reuse a small in-memory or Redis limiter; note in comments that in-memory only works for a single Node instance).
-Deployment note to call out explicitly in your output
-server\app.py (Python) and this Node backend must read/write the SAME licenses.db file, so they need to run on the same host/volume (e.g. both as services on one small VPS, or both pointed at a shared mounted volume). They will NOT share state correctly if deployed as two separate serverless functions on different platforms with ephemeral/separate filesystems - say this plainly rather than silently producing a config that would break.
-Deliverables
-React app source.
-Node/Express backend source, including the licenses.db migration and better-sqlite3 setup.
-A WEBSITE_SETUP.md: env vars needed (STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_3D/7D/30D/365D, email API key, JWT_SECRET, LICENSE_DB_PATH pointing at the same file server\app.py uses), how to create the 4 Stripe Prices, and how to run both backends side by side locally for testing.
-Confirm /api/activate and /api/check in the existing server\app.py are untouched by this work.
+GOAL: make this one Railway service, with ONE Dockerfile at the repo root, that:
+1. Builds the React frontend (npm --workspace frontend run build, producing
+   website/frontend/dist).
+2. Installs the Node backend's dependencies and the Python requirements (requirements.txt).
+3. Runs BOTH processes in one container:
+   - the Python FastAPI app (app.py, uvicorn) bound to an INTERNAL-only port (e.g. 8443) -
+     it does not need to be reachable from outside the container, because:
+   - the Express backend (backend/src/server.js) is the only PUBLIC process, bound to
+     process.env.PORT (Railway sets this). Add a reverse-proxy route in server.js (use the
+     `http-proxy-middleware` package, or Node's built-in http module if you prefer no new
+     dependency) that forwards any request to `/api/activate` and `/api/check` to
+     `http://127.0.0.1:8443` and returns the Python service's response unchanged - this is what
+     the game plugin's LicenseCheck.cs calls, so those two paths and their request/response
+     bodies must pass through byte-for-byte.
+   - Express also serves the built frontend: static files from website/frontend/dist for every
+     route that isn't an API route (SPA fallback: unmatched routes serve dist/index.html).
+   - Use a tiny process supervisor in the container's entrypoint (a shell script is fine: start
+     uvicorn in the background with `&`, then `exec node backend/src/server.js` so Node is PID 1
+     and Railway's restarts/healthchecks work against it).
+4. Reads a LICENSE_DB_PATH env var in BOTH the Python app (already does, confirm) and the Node
+   backend's database.js (confirm it does too, add it if not) so both point at the same file
+   inside a Railway Volume mount (e.g. LICENSE_DB_PATH=/data/licenses.db, volume mounted at
+   /data) - do not hardcode the path.
+5. Reads PRIVATE_KEY_XML, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, the Stripe price-id-to-days
+   mapping, the email API key, and JWT_SECRET from env vars exactly as already implemented -
+   do not change those names/behaviors, only wire the Dockerfile/entrypoint around them.
+
+Also add/update:
+- A root-level `.dockerignore` (node_modules, frontend/dist already-built artifacts that will be
+  rebuilt, __pycache__, .env, licenses.db).
+- A short `DEPLOY_RAILWAY.md` at the repo root: exactly which env vars to set in the Railway
+  dashboard, how to attach the Volume and at what mount path, and that this is deployed as ONE
+  Railway service (not two) using this Dockerfile.
+
+Verify at the end: `docker build` succeeds locally if Docker is available in this environment;
+otherwise at minimum confirm there are no syntax errors in the Dockerfile/entrypoint script, and
+that server.js's new proxy route and static-file serving don't conflict with its existing routes
+(list the existing route paths you found and confirm no collision with /api/activate, /api/check,
+or the SPA fallback).

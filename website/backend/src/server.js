@@ -1,6 +1,7 @@
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import { config as loadEnvironment } from 'dotenv';
+import http from 'node:http';
 import jwt from 'jsonwebtoken';
 import Stripe from 'stripe';
 import { randomInt, createHmac, timingSafeEqual } from 'node:crypto';
@@ -123,6 +124,65 @@ function findOwnedKeyByReference(email, reference) {
     }
   }
   return null;
+}
+
+function proxyLicenseRequest(request, response) {
+  const upstream = http.request({
+    hostname: '127.0.0.1',
+    port: 8443,
+    method: request.method,
+    path: request.originalUrl,
+    headers: {
+      ...request.headers,
+      host: '127.0.0.1:8443'
+    }
+  });
+
+  upstream.on('response', (upstreamResponse) => {
+    response.statusCode = upstreamResponse.statusCode || 502;
+    response.statusMessage = upstreamResponse.statusMessage;
+    const connectionHeaders = new Set(
+      (upstreamResponse.headers.connection || '')
+        .split(',')
+        .map((header) => header.trim().toLowerCase())
+    );
+    const hopByHopHeaders = new Set([
+      'connection',
+      'keep-alive',
+      'proxy-authenticate',
+      'proxy-authorization',
+      'te',
+      'trailer',
+      'transfer-encoding',
+      'upgrade'
+    ]);
+
+    for (const [name, value] of Object.entries(upstreamResponse.headers)) {
+      if (!hopByHopHeaders.has(name) && !connectionHeaders.has(name)) {
+        response.setHeader(name, value);
+      }
+    }
+
+    upstreamResponse.on('aborted', () => response.destroy());
+    upstreamResponse.pipe(response);
+  });
+
+  upstream.on('error', (error) => {
+    console.error('Python license API proxy failed:', error);
+    if (!response.headersSent && !response.destroyed) {
+      response.status(502).type('text/plain').end('License service unavailable');
+    } else if (!response.destroyed) {
+      response.destroy(error);
+    }
+  });
+
+  request.on('aborted', () => upstream.destroy());
+  response.on('close', () => {
+    if (!response.writableEnded) {
+      upstream.destroy();
+    }
+  });
+  request.pipe(upstream);
 }
 
 app.post(
@@ -249,6 +309,14 @@ app.post(
     response.json({ received: true });
   })
 );
+
+app.use((request, response, next) => {
+  if (request.path === '/api/activate' || request.path === '/api/check') {
+    proxyLicenseRequest(request, response);
+    return;
+  }
+  next();
+});
 
 app.use(express.json({ limit: '16kb' }));
 app.use(cookieParser());
@@ -466,7 +534,7 @@ const frontendBuild = resolve(websiteRoot, 'frontend/dist');
 if (existsSync(frontendBuild)) {
   app.use(express.static(frontendBuild));
   app.get('*', (request, response, next) => {
-    if (request.path.startsWith('/api/')) {
+    if (request.path === '/api' || request.path.startsWith('/api/')) {
       next();
       return;
     }
