@@ -30,12 +30,22 @@ Set these variables in the service's **Variables** panel:
 | --- | --- |
 | `LICENSE_DB_PATH` | `/data/licenses.db` |
 | `PRIVATE_KEY_XML` | The complete RSA private-key XML expected by `website/app.py`; store it as a secret and never commit it |
-| `STRIPE_SECRET_KEY` | Stripe secret API key |
-| `STRIPE_WEBHOOK_SECRET` | Signing secret for the Stripe webhook |
-| `STRIPE_PRICE_3D` | Stripe Price ID for the 3-day pass |
-| `STRIPE_PRICE_7D` | Stripe Price ID for the 7-day pass |
-| `STRIPE_PRICE_30D` | Stripe Price ID for the 30-day pass |
-| `STRIPE_PRICE_365D` | Stripe Price ID for the 365-day pass |
+| `PADDLE_API_KEY` | Paddle API key |
+| `PADDLE_WEBHOOK_SECRET` | Paddle notification destination signature secret |
+| `PADDLE_CLIENT_TOKEN` | Public Paddle.js client token |
+| `PADDLE_ENV` | `production` for live Paddle or `sandbox` for testing |
+| `PADDLE_PRICE_1M` | Paddle Price ID for the 1-month pass (30 days) |
+| `PADDLE_PRICE_6M` | Paddle Price ID for the 6-month pass (180 days) |
+| `PADDLE_PRICE_9M` | Paddle Price ID for the 9-month pass (270 days) |
+| `PADDLE_PRICE_12M` | Paddle Price ID for the 1-year pass (365 days) |
+| `PAYPAL_CLIENT_ID` | PayPal REST application client ID |
+| `PAYPAL_CLIENT_SECRET` | PayPal REST application secret |
+| `PAYPAL_ENV` | `live` for production or `sandbox` for testing |
+| `PAYPAL_CURRENCY` | Three-letter currency code for PayPal amounts, e.g. `USD` |
+| `PAYPAL_PRICE_1M` | PayPal fixed amount for the 1-month pass |
+| `PAYPAL_PRICE_6M` | PayPal fixed amount for the 6-month pass |
+| `PAYPAL_PRICE_9M` | PayPal fixed amount for the 9-month pass |
+| `PAYPAL_PRICE_12M` | PayPal fixed amount for the 1-year pass |
 | `RESEND_API_KEY` | Resend transactional-email API key |
 | `EMAIL_FROM` | Verified sender, such as `HooligansBot <licenses@example.com>` |
 | `JWT_SECRET` | A private random secret of at least 32 characters |
@@ -43,20 +53,24 @@ Set these variables in the service's **Variables** panel:
 | `TRUST_PROXY` | `1` to trust Railway's single reverse-proxy hop |
 
 Railway supplies `PORT`; do not override it. The image sets
-`NODE_ENV=production`. The four `STRIPE_PRICE_*` values are the existing
-price-ID-to-day mapping used by the Node backend: 3, 7, 30, and 365 days.
+`NODE_ENV=production`. The four `PADDLE_PRICE_*` IDs map to 30, 180, 270, and
+365 days. PayPal `PAYPAL_PRICE_*` values are one-time amount strings in the
+configured currency. Keep provider amounts synchronized; the current catalog
+uses EUR 50, 250, 350, and 450.
 
-After deployment, configure the Stripe webhook destination as
-`https://YOUR_PUBLIC_DOMAIN/api/stripe-webhook`, with events
-`checkout.session.completed` and
-`checkout.session.async_payment_succeeded`.
+After deployment, configure a Paddle notification destination at
+`https://YOUR_PUBLIC_DOMAIN/api/paddle-webhook` and subscribe to
+`transaction.completed`.
 
 ## Request routing
 
 The Express API's existing routes are:
 
-- `POST /api/stripe-webhook`
-- `POST /api/checkout`
+- `POST /api/paddle-webhook`
+- `GET /api/payment-config`
+- `POST /api/checkout/paddle`
+- `POST /api/paypal/create-order`
+- `POST /api/paypal/capture-order`
 - `POST /api/account/request-login`
 - `POST /api/account/login`
 - `POST /api/account/logout`

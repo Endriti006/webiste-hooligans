@@ -1,10 +1,10 @@
 import { randomInt, createHmac, timingSafeEqual } from 'node:crypto';
 
 export const TIERS = Object.freeze({
-  '3d': Object.freeze({ days: 3, priceEnv: 'STRIPE_PRICE_3D' }),
-  '7d': Object.freeze({ days: 7, priceEnv: 'STRIPE_PRICE_7D' }),
-  '30d': Object.freeze({ days: 30, priceEnv: 'STRIPE_PRICE_30D' }),
-  '365d': Object.freeze({ days: 365, priceEnv: 'STRIPE_PRICE_365D' })
+  '1m': Object.freeze({ days: 30, paddlePriceEnv: 'PADDLE_PRICE_1M', paypalPriceEnv: 'PAYPAL_PRICE_1M' }),
+  '6m': Object.freeze({ days: 180, paddlePriceEnv: 'PADDLE_PRICE_6M', paypalPriceEnv: 'PAYPAL_PRICE_6M' }),
+  '9m': Object.freeze({ days: 270, paddlePriceEnv: 'PADDLE_PRICE_9M', paypalPriceEnv: 'PAYPAL_PRICE_9M' }),
+  '12m': Object.freeze({ days: 365, paddlePriceEnv: 'PADDLE_PRICE_12M', paypalPriceEnv: 'PAYPAL_PRICE_12M' })
 });
 
 const KEY_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -24,21 +24,59 @@ export function addDays(date, days) {
   return new Date(date.getTime() + days * 24 * 60 * 60 * 1000);
 }
 
-export function getPriceConfiguration(env) {
+export function getPaddlePriceConfiguration(env) {
   const priceIds = new Map();
 
-  for (const [tier, { priceEnv }] of Object.entries(TIERS)) {
-    const priceId = env[priceEnv]?.trim();
+  for (const [tier, { paddlePriceEnv }] of Object.entries(TIERS)) {
+    const priceId = env[paddlePriceEnv]?.trim();
     if (!priceId) {
-      throw new Error(`Missing required environment variable ${priceEnv}`);
+      throw new Error(`Missing required environment variable ${paddlePriceEnv}`);
     }
     if (priceIds.has(priceId)) {
-      throw new Error(`${priceEnv} must use a unique Stripe Price ID`);
+      throw new Error(`${paddlePriceEnv} must use a unique Paddle Price ID`);
     }
     priceIds.set(priceId, tier);
   }
 
   return priceIds;
+}
+
+export function getPayPalPriceConfiguration(env) {
+  const currency = (env.PAYPAL_CURRENCY || 'USD').trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(currency)) {
+    throw new Error('PAYPAL_CURRENCY must be a three-letter currency code');
+  }
+
+  const prices = new Map();
+  for (const [tier, { paypalPriceEnv }] of Object.entries(TIERS)) {
+    const amount = env[paypalPriceEnv]?.trim();
+    if (!amount) {
+      throw new Error(`Missing required environment variable ${paypalPriceEnv}`);
+    }
+    if (!/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(amount) ||
+        !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
+      throw new Error(`${paypalPriceEnv} must be a positive amount with at most two decimal places`);
+    }
+    prices.set(tier, { amount: Number(amount).toFixed(2), currency });
+  }
+
+  return prices;
+}
+
+export function renewalProof(email, licenseRef, tier, secret) {
+  return createHmac('sha256', secret)
+    .update(`renew:${email}:${licenseRef}:${tier}`)
+    .digest('hex')
+    .slice(0, 32);
+}
+
+export function isValidRenewalProof(email, licenseRef, tier, secret, proof) {
+  if (typeof proof !== 'string' || !/^[a-f0-9]{32}$/i.test(proof)) {
+    return false;
+  }
+
+  const expected = renewalProof(email, licenseRef, tier, secret);
+  return timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(proof, 'hex'));
 }
 
 export function licenseReference(key, secret) {

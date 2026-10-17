@@ -3,7 +3,7 @@ Admin CLI for the license server. Run on the SAME machine/DB as the server
 (or point LICENSE_DB_PATH at the same licenses.db file).
 
 Examples:
-  python admin.py create-key --days 7 --note "order #123"
+  python admin.py create-key --days 30 --note "order #123"
   python admin.py list
   python admin.py revoke ABCD1234EFGH5678
   python admin.py unrevoke ABCD1234EFGH5678
@@ -19,7 +19,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
 DB_PATH = os.environ.get("LICENSE_DB_PATH", "licenses.db")
-ALLOWED_DAYS = {3, 7, 30, 365}
+ALLOWED_DAYS = {30, 180, 270, 365}
 
 
 def db():
@@ -47,7 +47,7 @@ def gen_key() -> str:
 
 def create_key(days: int, note: str):
     if days not in ALLOWED_DAYS:
-        raise SystemExit(f"--days must be one of {sorted(ALLOWED_DAYS)} (3/7/30/365)")
+        raise SystemExit(f"--days must be one of {sorted(ALLOWED_DAYS)} (30/180/270/365)")
     key = gen_key()
     now = datetime.now(timezone.utc)
     expires = now + timedelta(days=days)

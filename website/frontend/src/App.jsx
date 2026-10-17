@@ -1,12 +1,21 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
+import { openPaddleCheckout } from './paddle.js';
 
 const plans = [
-  { id: '3d', days: '3 days', price: '$__.__', detail: 'A short trial run' },
-  { id: '7d', days: '7 days', price: '$__.__', detail: 'One week of access' },
-  { id: '30d', days: '30 days', price: '$__.__', detail: 'A full month' },
-  { id: '365d', days: '365 days', price: '$__.__', detail: 'Best for long-term use' }
+  { id: '1m', days: '1 Month', price: '€50.00', detail: 'One month of full access' },
+  { id: '6m', days: '6 Months', price: '€250.00', detail: 'Six months of full access' },
+  { id: '9m', days: '9 Months', price: '€350.00', detail: 'Nine months of full access' },
+  { id: '12m', days: '1 Year', price: '€450.00', detail: 'Best for long-term use' }
 ];
+
+function formatPrice(price) {
+  if (!price) return null;
+  return new Intl.NumberFormat(undefined, {
+    style: 'currency',
+    currency: price.currency
+  }).format(Number(price.amount));
+}
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -28,18 +37,45 @@ async function api(path, options = {}) {
   return result;
 }
 
+const sdkLoads = new Map();
+
+function loadSdk(url, globalName) {
+  if (window[globalName]) {
+    return Promise.resolve(window[globalName]);
+  }
+  if (sdkLoads.has(url)) {
+    return sdkLoads.get(url);
+  }
+
+  const loading = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = url;
+    script.async = true;
+    script.onload = () => window[globalName]
+      ? resolve(window[globalName])
+      : reject(new Error(`${globalName} did not initialize`));
+    script.onerror = () => reject(new Error(`Could not load ${globalName}`));
+    document.head.appendChild(script);
+  }).catch((error) => {
+    sdkLoads.delete(url);
+    throw error;
+  });
+  sdkLoads.set(url, loading);
+  return loading;
+}
+
 function Header() {
   return (
     <header className="site-header">
       <Link className="brand" to="/" aria-label="HooligansBot home">
         <span className="brand-mark">H</span>
-        <span>HOOLIGANS<span className="brand-light">BOT</span></span>
+        <span>HooligansBot</span>
       </Link>
       <nav aria-label="Main navigation">
-        <NavLink to="/#passes">Passes</NavLink>
         <NavLink to="/#how-it-works">How it works</NavLink>
         <Link to="/faq">FAQ</Link>
-        <Link className="nav-account" to="/account">My account <span aria-hidden="true">↗</span></Link>
+        <Link to="/account">Account</Link>
+        <Link className="nav-signin" to="/account">Sign in</Link>
       </nav>
     </header>
   );
@@ -50,7 +86,7 @@ function Footer() {
     <footer className="site-footer">
       <Link className="brand footer-brand" to="/">
         <span className="brand-mark">H</span>
-        <span>HOOLIGANS<span className="brand-light">BOT</span></span>
+        <span>HooligansBot</span>
       </Link>
       <p>Independent third-party software. Use responsibly and at your own risk.</p>
       <Link to="/faq">Policies &amp; FAQ</Link>
@@ -73,73 +109,121 @@ function ProductNotice() {
 
 function LandingPage() {
   const navigate = useNavigate();
+  const [paymentConfig, setPaymentConfig] = useState(null);
+  const [configError, setConfigError] = useState('');
+  const [checkoutError, setCheckoutError] = useState('');
+  const [busyTier, setBusyTier] = useState('');
+  const [checkoutMessage, setCheckoutMessage] = useState('');
+  const checkoutListenerRef = useRef(null);
+
+  useEffect(() => {
+    let active = true;
+    api('/api/payment-config')
+      .then((config) => { if (active) setPaymentConfig(config); })
+      .catch((error) => { if (active) setConfigError(error.message); });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => () => checkoutListenerRef.current?.(), []);
+
+  async function buyPlan(tier) {
+    setBusyTier(tier);
+    setCheckoutMessage('');
+    setCheckoutError('');
+    try {
+      const checkout = await api('/api/checkout/paddle', {
+        method: 'POST',
+        body: JSON.stringify({ tier })
+      });
+      checkoutListenerRef.current = await openPaddleCheckout(
+        {
+          token: paymentConfig.paddleClientToken,
+          environment: paymentConfig.paddleEnvironment
+        },
+        checkout,
+        (event) => {
+          if (event.name === 'checkout.completed') {
+            navigate('/success?provider=paddle');
+          } else if (event.name === 'checkout.closed') {
+            setCheckoutMessage('Checkout closed. No payment was made.');
+          } else if (
+            event.name === 'checkout.error' ||
+            event.name === 'checkout.payment.error' ||
+            event.name === 'checkout.payment.failed'
+          ) {
+            console.error('Paddle checkout error:', event.name, event.code);
+            setCheckoutError('Paddle checkout encountered an error. Please try again.');
+          } else if (event.type === 'checkout.warning') {
+            console.warn('Paddle checkout warning:', event.detail);
+          }
+        }
+      );
+    } catch (checkoutError) {
+      setCheckoutError(checkoutError.message);
+    } finally {
+      setBusyTier('');
+    }
+  }
 
   return (
     <>
-      <section className="hero">
-        <div className="hero-copy">
-          <div className="eyebrow"><span className="eyebrow-dot" /> LICENSE ACCESS</div>
-          <h1>Play your way.<br /><span>Stay in control.</span></h1>
-          <p className="hero-intro">
-            Choose a HooligansBot access pass, receive your license key by email,
-            and manage your devices from one simple account.
-          </p>
-          <div className="hero-actions">
-            <a className="button button-primary" href="#passes">Choose your pass <span>↓</span></a>
-            <a className="text-link" href="#how-it-works">See how it works <span>↗</span></a>
-          </div>
-          <div className="hero-points">
-            <span><b>01</b> Hosted secure checkout</span>
-            <span><b>02</b> Key sent to your email</span>
-          </div>
-        </div>
-        <div className="hero-art" aria-hidden="true">
-          <div className="art-grid" />
-          <div className="art-glow" />
-          <div className="art-card">
-            <div className="art-card-top"><span className="art-dot" /> LICENSE VERIFIED <span>● ● ●</span></div>
-            <div className="art-monogram">H<span>B</span></div>
-            <div className="art-card-bottom">
-              <span>ACCESS PASS</span>
-              <strong>READY WHEN YOU ARE</strong>
-            </div>
-          </div>
-          <div className="art-label">BUILT FOR YOUR NEXT SESSION <span>↗</span></div>
-        </div>
-      </section>
+      <main className="pricing-page">
+        <section className="pricing-intro" id="passes">
+          <h1>Choose your plan</h1>
+          <p>One key, one PC, full access. Pick the length that fits how long you&apos;re playing.</p>
+        </section>
 
-      <div className="page-wrap"><ProductNotice /></div>
-
-      <section className="section page-wrap" id="passes">
-        <div className="section-heading">
-          <div><div className="eyebrow">PICK YOUR PACE</div><h2>Access that fits.</h2></div>
-          <p>One-time purchase. No auto-renewal.<br />Your pass starts when it is issued.</p>
-        </div>
-        <div className="plan-grid">
-          {plans.map((plan, index) => (
-            <article className={`plan-card ${index === 2 ? 'plan-featured' : ''}`} key={plan.id}>
-              {index === 2 && <span className="plan-ribbon">POPULAR</span>}
-              <span className="plan-number">0{index + 1}</span>
-              <h3>{plan.days}</h3>
-              <p>{plan.detail}</p>
-              <div className="plan-price">{plan.price}<span> / pass</span></div>
-              <button className={index === 2 ? 'button button-primary button-full' : 'button button-outline button-full'} onClick={() => navigate(`/checkout?tier=${plan.id}`)}>
-                Buy pass <span>↗</span>
-              </button>
-            </article>
-          ))}
-        </div>
-        <p className="price-note">Prices shown are placeholders. Stripe checkout charges the price configured for each pass.</p>
-      </section>
+        <section className="plan-grid" aria-label="License plans">
+          {plans.map((plan, index) => {
+            const highlighted = plan.id === '12m';
+            return (
+              <article className={`plan-card ${highlighted ? 'plan-featured' : ''}`} key={plan.id}>
+                {highlighted && <span className="plan-ribbon">BEST VALUE</span>}
+                <h2>{plan.days}</h2>
+                <p className="plan-description">{plan.detail}</p>
+                <div className="plan-price">
+                  {plan.price}
+                  <span> one-time</span>
+                </div>
+                <button
+                  className={highlighted ? 'button button-primary button-full' : 'button button-outline button-full'}
+                  onClick={() => buyPlan(plan.id)}
+                  disabled={!paymentConfig || Boolean(busyTier)}
+                >
+                  {busyTier === plan.id ? 'Opening checkout…' : 'Get started'}
+                </button>
+                <Link className="text-link plan-alternate-checkout" to={`/checkout?tier=${plan.id}`}>
+                  Other payment options
+                </Link>
+                <div className="plan-divider" />
+                <h3 className="included-heading">What&apos;s included</h3>
+                <ul className="plan-features">
+                  <li><FeatureCheck />Full license access</li>
+                  <li><FeatureCheck />One PC activation</li>
+                  <li><FeatureCheck />License key emailed after payment</li>
+                  <li><FeatureCheck />Account access to view expiry</li>
+                </ul>
+              </article>
+            );
+          })}
+        </section>
+        {checkoutMessage && <p className="form-hint" role="status">{checkoutMessage}</p>}
+        {configError
+          ? <p className="price-note" role="alert">Payment options could not be loaded: {configError}</p>
+          : <p className="price-note">Prices are one-time EUR payments. Paddle checkout is securely hosted.</p>}
+        {checkoutError && <p className="form-error" role="alert">{checkoutError}</p>}
+        <p className="payment-note">Secure checkout via Paddle. Keys are emailed after payment is confirmed.</p>
+        <ProductNotice />
+      </main>
 
       <section className="section how-section" id="how-it-works">
         <div className="page-wrap">
           <div className="section-heading">
             <div><div className="eyebrow">UP AND RUNNING</div><h2>Three steps. Then go.</h2></div>
-            <p>Checkout is hosted by Stripe. We never see or store your card number.</p>
+            <p>Pay securely using Paddle or PayPal. Payment details stay with your chosen provider.</p>
           </div>
           <div className="steps-grid">
-            <article><span>01</span><h3>Choose a pass</h3><p>Select the duration that suits you and complete checkout on Stripe&apos;s secure hosted page.</p></article>
+            <article><span>01</span><h3>Choose a pass</h3><p>Select the duration and pay securely with Paddle&apos;s hosted checkout or PayPal.</p></article>
             <article><span>02</span><h3>Check your inbox</h3><p>We&apos;ll email your license key to the address used at checkout. Keep it somewhere private.</p></article>
             <article><span>03</span><h3>Install and activate</h3><p>Follow the product&apos;s installation instructions, enter your key in the plugin, and activate.</p></article>
           </div>
@@ -153,24 +237,72 @@ function LandingPage() {
   );
 }
 
+function FeatureCheck() {
+  return (
+    <svg className="feature-check" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M3 8.5L6.5 12L13 4.5" />
+    </svg>
+  );
+}
+
 function CheckoutPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const [paymentConfig, setPaymentConfig] = useState(null);
+  const [provider, setProvider] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const tier = searchParams.get('tier') || '30d';
+  const paypalButtonsRef = useRef(null);
+  const paddleListenerRef = useRef(null);
+  const tier = searchParams.get('tier') || '1m';
   const licenseRef = searchParams.get('license');
   const selected = plans.find((plan) => plan.id === tier);
 
-  async function beginCheckout() {
+  useEffect(() => () => paddleListenerRef.current?.(), []);
+
+  useEffect(() => {
+    let active = true;
+    api('/api/payment-config')
+      .then((config) => { if (active) setPaymentConfig(config); })
+      .catch((configError) => { if (active) setError(configError.message); });
+    return () => { active = false; };
+  }, []);
+
+  async function beginPaddleCheckout() {
+    setProvider('paddle');
     setBusy(true);
     setError('');
     try {
-      const result = await api('/api/checkout', {
+      const checkout = await api('/api/checkout/paddle', {
         method: 'POST',
         body: JSON.stringify({ tier, ...(licenseRef ? { licenseRef } : {}) })
       });
-      window.location.assign(result.url);
+      paddleListenerRef.current = await openPaddleCheckout(
+        {
+          token: paymentConfig.paddleClientToken,
+          environment: paymentConfig.paddleEnvironment
+        },
+        checkout,
+        (event) => {
+          if (event.name === 'checkout.completed') {
+            navigate('/success?provider=paddle');
+          } else if (event.name === 'checkout.closed') {
+            setError('Checkout was closed. No payment was made.');
+            setBusy(false);
+          } else if (
+            event.name === 'checkout.error' ||
+            event.name === 'checkout.payment.error' ||
+            event.name === 'checkout.payment.failed'
+          ) {
+            console.error('Paddle checkout error:', event.name, event.code);
+            setError('Paddle checkout encountered an error. Please try again or choose PayPal.');
+            setBusy(false);
+          } else if (event.type === 'checkout.warning') {
+            console.warn('Paddle checkout warning:', event.detail);
+          }
+        }
+      );
+      setBusy(false);
     } catch (checkoutError) {
       if (checkoutError.message.includes('sign in')) {
         navigate('/account');
@@ -181,19 +313,88 @@ function CheckoutPage() {
     }
   }
 
+  useEffect(() => {
+    if (provider !== 'paypal' || !paymentConfig || !paypalButtonsRef.current) {
+      return undefined;
+    }
+
+    let active = true;
+    let buttons;
+    const sdkUrl = new URL('https://www.paypal.com/sdk/js');
+    sdkUrl.searchParams.set('client-id', paymentConfig.paypalClientId);
+    sdkUrl.searchParams.set('currency', paymentConfig.paypalCurrency);
+    sdkUrl.searchParams.set('intent', 'capture');
+    sdkUrl.searchParams.set('components', 'buttons');
+
+    loadSdk(sdkUrl.toString(), 'paypal')
+      .then((paypal) => {
+        if (!active) return;
+        buttons = paypal.Buttons({
+          createOrder: async () => {
+            const order = await api('/api/paypal/create-order', {
+              method: 'POST',
+              body: JSON.stringify({ tier, ...(licenseRef ? { licenseRef } : {}) })
+            });
+            return order.orderId;
+          },
+          onApprove: async (data) => {
+            setBusy(true);
+            setError('');
+            try {
+              await api('/api/paypal/capture-order', {
+                method: 'POST',
+                body: JSON.stringify({ orderId: data.orderID })
+              });
+              navigate('/success?provider=paypal');
+            } catch (captureError) {
+              setError(captureError.message);
+              setBusy(false);
+            }
+          },
+          onError: (paypalError) => {
+            setError(paypalError?.message || 'PayPal checkout could not be completed.');
+            setBusy(false);
+          }
+        });
+        return buttons.render(paypalButtonsRef.current);
+      })
+      .catch((sdkError) => {
+        if (active) setError(sdkError.message);
+      });
+
+    return () => {
+      active = false;
+      if (buttons) {
+        buttons.close().catch((closeError) => {
+          console.error('Could not close PayPal checkout buttons:', closeError);
+        });
+      }
+    };
+  }, [provider, paymentConfig, tier, licenseRef, navigate]);
+
+  const price = paymentConfig?.paypalPrices?.[tier];
+  const displayPrice = formatPrice(price) || selected?.price || '$__.__';
+
   return (
     <main className="narrow-page">
       <Link className="back-link" to={licenseRef ? '/account' : '/'}>← Back</Link>
       <div className="eyebrow">SECURE CHECKOUT</div>
       <h1>One last step.</h1>
-      <p className="muted">You&apos;ll finish your purchase on Stripe&apos;s hosted checkout. Your card details never touch this website.</p>
+      <p className="muted">Choose a provider below. Paddle opens its secure card checkout; PayPal uses its official payment buttons.</p>
       <div className="checkout-card">
         <div><span className="eyebrow">{licenseRef ? 'RENEWAL PASS' : 'YOUR PASS'}</span><h2>{selected?.days || '30 days'}</h2></div>
-        <span className="checkout-placeholder">{selected?.price || '$__.__'}</span>
+        <span className="checkout-placeholder">{displayPrice}</span>
         <p>{licenseRef ? 'The time will be added to your existing license after payment.' : 'Your new license key will be emailed after payment.'}</p>
-        <button className="button button-primary button-full" onClick={beginCheckout} disabled={busy}>
-          {busy ? 'Connecting to Stripe…' : 'Continue to secure checkout'} {!busy && <span>↗</span>}
-        </button>
+        <div className="checkout-options">
+          <button className="button button-primary button-full" onClick={beginPaddleCheckout} disabled={busy || !paymentConfig}>
+            {busy && provider === 'paddle' ? 'Opening Paddle…' : 'Pay with card (Paddle)'} <span>↗</span>
+          </button>
+          <button className="button button-outline button-full" onClick={() => { setProvider('paypal'); setError(''); }} disabled={busy || !paymentConfig}>
+            Pay with PayPal <span>↗</span>
+          </button>
+        </div>
+        {provider === 'paypal' && <div className="paypal-buttons" ref={paypalButtonsRef} aria-label="PayPal checkout buttons" />}
+        {!paymentConfig && !error && <p className="form-hint">Loading payment options…</p>}
         {error && <p className="form-error" role="alert">{error}</p>}
         {searchParams.has('cancelled') && <p className="form-hint">Checkout was cancelled; no payment was made.</p>}
       </div>
@@ -340,7 +541,7 @@ function AccountPage() {
                     <button className="button button-outline" onClick={() => resetHardware(license.licenseRef)} disabled={resetting === license.licenseRef}>
                       {resetting === license.licenseRef ? 'Moving…' : 'Move to a new PC'}
                     </button>
-                    <button className="text-link" onClick={() => navigate(`/checkout?tier=30d&license=${license.licenseRef}`)}>Renew ↗</button>
+                    <button className="text-link" onClick={() => navigate(`/checkout?tier=1m&license=${license.licenseRef}`)}>Renew ↗</button>
                   </div>
                 </article>
               ))}
@@ -373,11 +574,11 @@ const faqs = [
   },
   {
     question: 'What is the refund policy?',
-    answer: 'You may request a refund within 14 days of purchase if the license has not been activated or used. Once a key has been activated or used, the purchase is non-refundable. This policy does not limit any rights that cannot legally be waived where you live. Contact support with your purchase email and Stripe receipt.'
+    answer: 'You may request a refund within 14 days of purchase if the license has not been activated or used. Once a key has been activated or used, the purchase is non-refundable. This policy does not limit any rights that cannot legally be waived where you live. Contact support with your purchase email and Paddle or PayPal receipt.'
   },
   {
     question: 'Where is my license key?',
-    answer: 'We send the key to the email address entered at Stripe checkout. Check your spam or promotions folder. You can also sign in to this website using that email to see your masked key, status, and expiry.'
+    answer: 'We send the key to the email address entered during Paddle or PayPal checkout. Check your spam or promotions folder. You can also sign in to this website using that email to see your masked key, status, and expiry.'
   },
   {
     question: 'Is HooligansBot endorsed by the game developer?',

@@ -1,55 +1,33 @@
-# Prompt for the AI in Visual Studio - make this repo deployable as ONE Railway service
+Prompt for the AI in Visual Studio - connect Paddle and create the catalog
 
-Repo layout (confirmed): repo root has only a `website/` folder. Inside it:
-  website/package.json          (npm workspaces: backend, frontend)
-  website/backend/package.json, website/backend/src/*.js (Express API)
-  website/frontend/package.json, website/frontend/src/*.jsx (Vite/React, builds to website/frontend/dist)
-  website/app.py, website/admin.py, website/requirements.txt  (the Python license-activation server
-    the game plugin talks to - this is the FastAPI app with /api/activate and /api/check)
+Context: the paddle-catalog-setup, paddle-checkout-web, paddle-sandbox-testing and paddle-webhooks skills are already installed in this repo. A Paddle sandbox API key has been created in the Paddle dashboard (sandbox-vendors.paddle.com > Developer tools > Authentication) with Products (Read/Write), Prices (Read/Write), Transactions (Read/Write), and Checkout domain (Read) permissions. Do the following end to end - don't just describe the steps, do them.
 
-Problem: Railway's build system (Railpack) looks at the repo root and finds nothing it
-recognizes (no package.json, Dockerfile, or start script at the top level), so the build fails
-with "Railpack could not determine how to build the app." Separately, Railway volumes cannot be
-attached to more than one service, so the Python process and the Node process MUST run inside
-the SAME Railway service so they can share one SQLite file (website/licenses.db, created
-automatically by both app.py's init_db() and the Node backend's migration).
+1. Connect the Paddle sandbox MCP server
+If .vscode/mcp.json does not already define a "paddle-sandbox" server pointing at https://sandbox-mcp.paddle.com/mcp, create/update it. Also add a "paddle-docs" server pointing at https://paddlehq.mcp.kapa.ai (no auth needed).
+For the API key: do NOT ask me to paste it into chat. Either read it from an environment variable I'll set locally (PADDLE_SANDBOX_API_KEY) and reference that in mcp.json via VS Code's input/env substitution, or prompt me with VS Code's own secure input box if your tooling supports that. Tell me exactly which one you used and what I need to do on my end to supply the key.
+Confirm the connection works (e.g. list products via the MCP tool) before moving on, and show me the result.
+2. Create the product catalog in Paddle sandbox
 
-GOAL: make this one Railway service, with ONE Dockerfile at the repo root, that:
-1. Builds the React frontend (npm --workspace frontend run build, producing
-   website/frontend/dist).
-2. Installs the Node backend's dependencies and the Python requirements (requirements.txt).
-3. Runs BOTH processes in one container:
-   - the Python FastAPI app (app.py, uvicorn) bound to an INTERNAL-only port (e.g. 8443) -
-     it does not need to be reachable from outside the container, because:
-   - the Express backend (backend/src/server.js) is the only PUBLIC process, bound to
-     process.env.PORT (Railway sets this). Add a reverse-proxy route in server.js (use the
-     `http-proxy-middleware` package, or Node's built-in http module if you prefer no new
-     dependency) that forwards any request to `/api/activate` and `/api/check` to
-     `http://127.0.0.1:8443` and returns the Python service's response unchanged - this is what
-     the game plugin's LicenseCheck.cs calls, so those two paths and their request/response
-     bodies must pass through byte-for-byte.
-   - Express also serves the built frontend: static files from website/frontend/dist for every
-     route that isn't an API route (SPA fallback: unmatched routes serve dist/index.html).
-   - Use a tiny process supervisor in the container's entrypoint (a shell script is fine: start
-     uvicorn in the background with `&`, then `exec node backend/src/server.js` so Node is PID 1
-     and Railway's restarts/healthchecks work against it).
-4. Reads a LICENSE_DB_PATH env var in BOTH the Python app (already does, confirm) and the Node
-   backend's database.js (confirm it does too, add it if not) so both point at the same file
-   inside a Railway Volume mount (e.g. LICENSE_DB_PATH=/data/licenses.db, volume mounted at
-   /data) - do not hardcode the path.
-5. Reads PRIVATE_KEY_XML, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, the Stripe price-id-to-days
-   mapping, the email API key, and JWT_SECRET from env vars exactly as already implemented -
-   do not change those names/behaviors, only wire the Dockerfile/entrypoint around them.
+Using the paddle-catalog-setup skill and the paddle-sandbox MCP tools (try MCP tools first per that skill's own guidance; fall back to a Node SDK seed script only if the MCP tools don't support it), create ONE product ("HooligansBot Access" or similar) with FOUR one-time prices:
 
-Also add/update:
-- A root-level `.dockerignore` (node_modules, frontend/dist already-built artifacts that will be
-  rebuilt, __pycache__, .env, licenses.db).
-- A short `DEPLOY_RAILWAY.md` at the repo root: exactly which env vars to set in the Railway
-  dashboard, how to attach the Volume and at what mount path, and that this is deployed as ONE
-  Railway service (not two) using this Dockerfile.
+Tier	Price
+1 Month	EUR 50
+6 Months	EUR 250
+9 Months	EUR 350
+1 Year	EUR 450
 
-Verify at the end: `docker build` succeeds locally if Docker is available in this environment;
-otherwise at minimum confirm there are no syntax errors in the Dockerfile/entrypoint script, and
-that server.js's new proxy route and static-file serving don't conflict with its existing routes
-(list the existing route paths you found and confirm no collision with /api/activate, /api/check,
-or the SPA fallback).
+These are one-time purchases, not recurring subscriptions - make sure each price is created as a non-recurring/one-time price, not a subscription price.
+
+After creating them, print the resulting price IDs (pri_...) clearly labeled by tier.
+
+3. Update the website backend to match these tiers
+
+The backend currently maps Stripe/Paddle price IDs to a day count using 3/7/30/365 (from an earlier 3-day/7-day/30-day/365-day tier design). That no longer matches the actual product. Update:
+
+The price-id-to-duration mapping in backend/src (wherever PADDLE_PRICE_* env vars are read) to use these 4 new price IDs, mapped to 30, 180, 270, and 365 days respectively (1/6/9/12 months, approximated in days for the license expiry calculation - confirm this approximation is acceptable or suggest a calendar-month-based alternative if one is easy to implement correctly).
+Rename the env vars from PADDLE_PRICE_3D/7D/30D/365D to PADDLE_PRICE_1M/6M/9M/12M (or similar clear names) throughout the codebase - grep for the old names to make sure none are left behind.
+Update website/admin.py's ALLOWED_DAYS set (currently {3, 7, 30, 365}) to {30, 180, 270, 365} to match, so admin.py create-key --days stays consistent with what's actually sold.
+Update any frontend pricing-tier labels/copy that still say "3-Day"/"7-Day"/"Monthly"/"Yearly" to say "1 Month"/"6 Months"/"9 Months"/"1 Year" instead.
+4. Report back
+
+List: the 4 price IDs created, the exact env var names I now need to set in Railway (including these new PADDLE_PRICE_* ones), and confirm npm test --workspace backend and dotnet build-equivalent Python checks (or just python -m py_compile on admin.py/app.py) still pass after the changes.

@@ -1,0 +1,363 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import express from 'express';
+import Database from 'better-sqlite3';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openLicenseDatabase } from '../src/database.js';
+import { createPaymentHandlers } from '../src/payments.js';
+import { getPaddlePriceConfiguration, getPayPalPriceConfiguration, licenseReference, renewalProof } from '../src/license.js';
+
+const jwtSecret = 'a-test-signing-secret-long-enough-for-tests';
+const paddlePriceTiers = getPaddlePriceConfiguration({
+  PADDLE_PRICE_1M: 'pri_01m561f841xt3cr8gey0804ycm',
+  PADDLE_PRICE_6M: 'pri_01m561h1d7b1nh80zqd3wtpzpt',
+  PADDLE_PRICE_9M: 'pri_01m561hns8f0e0753pap8mh55q',
+  PADDLE_PRICE_12M: 'pri_01m561j9anw2bvdhc71vdfpp94'
+});
+const paypalPrices = getPayPalPriceConfiguration({
+  PAYPAL_PRICE_1M: '50.00',
+  PAYPAL_PRICE_6M: '250.00',
+  PAYPAL_PRICE_9M: '350.00',
+  PAYPAL_PRICE_12M: '450.00',
+  PAYPAL_CURRENCY: 'EUR'
+});
+
+async function paymentFixture(context, { paddleEvent, paypalOrder, sendEmail } = {}) {
+  const directory = mkdtempSync(join(tmpdir(), 'hooligans-payments-'));
+  const filename = join(directory, 'licenses.db');
+  const pythonDb = new Database(filename);
+  pythonDb.exec(`
+    CREATE TABLE licenses (
+      "key" TEXT PRIMARY KEY,
+      hwid TEXT,
+      status TEXT NOT NULL DEFAULT 'active',
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      activated_at TEXT,
+      last_seen_at TEXT,
+      activation_count INTEGER NOT NULL DEFAULT 0,
+      note TEXT
+    );
+  `);
+  pythonDb.close();
+  const db = openLicenseDatabase(filename);
+  context.after(() => {
+    db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  const emails = [];
+  const emailSender = sendEmail || (async (message) => { emails.push(message); });
+  const paddle = {
+    webhooks: {
+      unmarshal: async (body, secret, signature) => {
+        assert.equal(secret, 'paddle-webhook-secret');
+        if (signature !== 'valid-signature') {
+          throw new Error('invalid signature');
+        }
+        assert.equal(body, '{"event":"transaction.completed"}');
+        return paddleEvent;
+      }
+    },
+    customers: {
+      get: async () => ({ email: 'buyer@example.com' })
+    }
+  };
+
+  const orders = {
+    createOrder: async (request) => {
+      orders.createRequest = request;
+      return { result: { id: 'ORDER-12345' } };
+    },
+    getOrder: async ({ id }) => {
+      assert.equal(id, 'ORDER-12345');
+      return { result: paypalOrder.current };
+    },
+    captureOrder: async ({ id }) => {
+      assert.equal(id, 'ORDER-12345');
+      paypalOrder.captureCalls += 1;
+      paypalOrder.current.status = 'COMPLETED';
+      return { result: paypalOrder.current };
+    }
+  };
+
+  const handlers = createPaymentHandlers({
+    db,
+    sendEmail: emailSender,
+    jwtSecret,
+    paddle,
+    paddleWebhookSecret: 'paddle-webhook-secret',
+    paddleClientToken: 'test_client_token',
+    paddleEnvironment: 'sandbox',
+    paddlePriceTiers,
+    paypalOrders: orders,
+    paypalPrices,
+    paypalClientId: 'paypal-client-id',
+    paypalCurrency: 'USD',
+    appUrl: 'http://localhost:5173'
+  });
+
+  const app = express();
+  app.post('/api/paddle-webhook', express.raw({ type: 'application/json' }), (request, response, next) => {
+    handlers.paddleWebhook(request, response).catch(next);
+  });
+  app.use(express.json());
+  app.post('/api/checkout/paddle', (request, response, next) => {
+    handlers.createPaddleCheckout(request, response).catch(next);
+  });
+  app.post('/api/paypal/create-order', (request, response, next) => {
+    handlers.createPayPalOrder(request, response).catch(next);
+  });
+  app.post('/api/paypal/capture-order', (request, response, next) => {
+    handlers.capturePayPalOrder(request, response).catch(next);
+  });
+  app.use((error, request, response, next) => {
+    if (response.headersSent) {
+      next(error);
+      return;
+    }
+    response.status(error.status || 500).json({ error: error.message });
+  });
+  const server = await new Promise((resolve) => {
+    const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
+  });
+  context.after(() => new Promise((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve());
+  }));
+
+  return {
+    db,
+    emails,
+    orders,
+    handlers,
+    request: (path, options = {}) => fetch(`http://127.0.0.1:${server.address().port}${path}`, options)
+  };
+}
+
+function paddleEvent({
+  id = 'txn_123',
+  priceId = 'pri_01m561f841xt3cr8gey0804ycm',
+  email = 'buyer@example.com',
+  customData = null
+} = {}) {
+  return {
+    eventType: 'transaction.completed',
+    data: {
+      id,
+      status: 'completed',
+      customerId: 'ctm_123',
+      customer: { email },
+      customData,
+      details: { lineItems: [{ priceId, quantity: 1 }] }
+    }
+  };
+}
+
+test('Paddle webhook validates its signature and issues an idempotent license', async (context) => {
+  const fixture = await paymentFixture(context, { paddleEvent: paddleEvent() });
+  const request = {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'paddle-signature': 'valid-signature'
+    },
+    body: '{"event":"transaction.completed"}'
+  };
+
+  const first = await fixture.request('/api/paddle-webhook', request);
+  assert.equal(first.status, 200);
+  const duplicate = await fixture.request('/api/paddle-webhook', request);
+  assert.equal(duplicate.status, 200);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 1);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM processed_payments').get().count, 1);
+  assert.equal(fixture.db.prepare('SELECT payment_provider FROM licenses').get().payment_provider, 'paddle');
+  assert.equal(fixture.db.prepare('SELECT provider_event_id FROM licenses').get().provider_event_id, 'txn_123');
+  assert.equal(fixture.emails.length, 1);
+  assert.equal(fixture.emails[0].to, 'buyer@example.com');
+});
+
+test('Paddle checkout returns the exact configured one-time price ID for each tier', async (context) => {
+  const fixture = await paymentFixture(context);
+  const expected = {
+    '1m': 'pri_01m561f841xt3cr8gey0804ycm',
+    '6m': 'pri_01m561h1d7b1nh80zqd3wtpzpt',
+    '9m': 'pri_01m561hns8f0e0753pap8mh55q',
+    '12m': 'pri_01m561j9anw2bvdhc71vdfpp94'
+  };
+
+  for (const [tier, priceId] of Object.entries(expected)) {
+    const response = await fixture.request('/api/checkout/paddle', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tier })
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { priceId, customData: { tier } });
+  }
+});
+
+test('authenticated Paddle checkout pre-fills and signs the server-verified account email', async (context) => {
+  const fixture = await paymentFixture(context);
+  let checkout;
+  await fixture.handlers.createPaddleCheckout({
+    body: { tier: '6m' },
+    account: { email: 'owner@example.com' }
+  }, {
+    json: (value) => { checkout = value; }
+  });
+
+  const proof = createHmac('sha256', jwtSecret)
+    .update('paddle-account:owner@example.com:6m')
+    .digest('hex')
+    .slice(0, 32);
+  assert.equal(checkout.priceId, 'pri_01m561h1d7b1nh80zqd3wtpzpt');
+  assert.equal(checkout.customerEmail, 'owner@example.com');
+  assert.deepEqual(checkout.customData, {
+    tier: '6m',
+    account_email: 'owner@example.com',
+    account_proof: proof
+  });
+});
+
+test('Paddle webhook associates an authenticated purchase using its signed account email', async (context) => {
+  const email = 'owner@example.com';
+  const proof = createHmac('sha256', jwtSecret)
+    .update(`paddle-account:${email}:1m`)
+    .digest('hex')
+    .slice(0, 32);
+  const fixture = await paymentFixture(context, {
+    paddleEvent: paddleEvent({
+      email: 'different-payer@example.com',
+      customData: { tier: '1m', account_email: email, account_proof: proof }
+    })
+  });
+
+  const response = await fixture.request('/api/paddle-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'paddle-signature': 'valid-signature' },
+    body: '{"event":"transaction.completed"}'
+  });
+  assert.equal(response.status, 200);
+  assert.equal(fixture.db.prepare('SELECT email FROM licenses').get().email, email);
+  assert.equal(fixture.emails[0].to, email);
+});
+
+test('Paddle rejects an invalid webhook signature without creating a license', async (context) => {
+  const fixture = await paymentFixture(context, { paddleEvent: paddleEvent() });
+  const response = await fixture.request('/api/paddle-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'paddle-signature': 'invalid' },
+    body: '{"event":"transaction.completed"}'
+  });
+  assert.equal(response.status, 400);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 0);
+  assert.equal(fixture.emails.length, 0);
+});
+
+test('Paddle retries failed email delivery without issuing another license', async (context) => {
+  let attempts = 0;
+  const fixture = await paymentFixture(context, {
+    paddleEvent: paddleEvent(),
+    sendEmail: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('temporary email failure');
+    }
+  });
+  const request = {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'paddle-signature': 'valid-signature'
+    },
+    body: '{"event":"transaction.completed"}'
+  };
+
+  assert.equal((await fixture.request('/api/paddle-webhook', request)).status, 500);
+  assert.equal((await fixture.request('/api/paddle-webhook', request)).status, 200);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 1);
+  assert.equal(fixture.db.prepare('SELECT email_sent FROM processed_payments').get().email_sent, 1);
+  assert.equal(attempts, 2);
+});
+
+test('Paddle renewal keeps the existing license owner when the payment email differs', async (context) => {
+  const key = 'ABCDE-FGHIJ-KLMNO-PQRST';
+  const ownerEmail = 'owner@example.com';
+  const reference = licenseReference(key, jwtSecret);
+  const proof = renewalProof(ownerEmail, reference, '1m', jwtSecret);
+  const fixture = await paymentFixture(context, {
+    paddleEvent: paddleEvent({
+      id: 'txn_renewal',
+      email: 'different-payer@example.com',
+      customData: { license_ref: reference, renewal_proof: proof }
+    })
+  });
+  const expiry = new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString();
+  fixture.db.prepare(`
+    INSERT INTO licenses ("key", status, expires_at, created_at, email)
+    VALUES (?, 'active', ?, ?, ?)
+  `).run(key, expiry, new Date().toISOString(), ownerEmail);
+
+  const response = await fixture.request('/api/paddle-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'paddle-signature': 'valid-signature' },
+    body: '{"event":"transaction.completed"}'
+  });
+  assert.equal(response.status, 200);
+  const license = fixture.db.prepare('SELECT email, expires_at, payment_provider FROM licenses WHERE "key" = ?').get(key);
+  assert.equal(license.email, ownerEmail);
+  assert.equal(license.payment_provider, 'paddle');
+  assert.ok(new Date(license.expires_at).getTime() > new Date(expiry).getTime());
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 1);
+  assert.equal(fixture.emails[0].to, ownerEmail);
+  assert.match(fixture.emails[0].subject, /renewal/);
+});
+
+test('PayPal creates and captures a fixed-price Orders v2 payment once', async (context) => {
+  const paypalOrder = {
+    captureCalls: 0,
+    current: {
+      id: 'ORDER-12345',
+      status: 'APPROVED',
+      payer: { emailAddress: 'buyer@example.com' },
+      purchaseUnits: [{
+        customId: '',
+        amount: { currencyCode: 'EUR', value: '350.00' },
+        payments: { captures: [] }
+      }]
+    }
+  };
+  const fixture = await paymentFixture(context, { paypalOrder });
+
+  const created = await fixture.request('/api/paypal/create-order', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ tier: '9m' })
+  });
+  assert.equal(created.status, 201);
+  assert.deepEqual(await created.json(), { orderId: 'ORDER-12345' });
+  const payload = fixture.orders.createRequest.body;
+  assert.equal(payload.intent, 'CAPTURE');
+  assert.equal(payload.purchaseUnits[0].amount.currencyCode, 'EUR');
+  assert.equal(payload.purchaseUnits[0].amount.value, '350.00');
+  paypalOrder.current.purchaseUnits[0].customId = payload.purchaseUnits[0].customId;
+  paypalOrder.current.purchaseUnits[0].payments.captures.push({
+    id: 'CAPTURE-123',
+    status: 'COMPLETED',
+    amount: { currencyCode: 'EUR', value: '350.00' }
+  });
+
+  const captureBody = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ orderId: 'ORDER-12345' }) };
+  const captured = await fixture.request('/api/paypal/capture-order', captureBody);
+  assert.equal(captured.status, 200);
+  assert.deepEqual(await captured.json(), { success: true });
+  const duplicate = await fixture.request('/api/paypal/capture-order', captureBody);
+  assert.equal(duplicate.status, 200);
+  assert.equal(paypalOrder.captureCalls, 1);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 1);
+  assert.equal(fixture.db.prepare('SELECT payment_provider FROM licenses').get().payment_provider, 'paypal');
+  assert.equal(fixture.db.prepare('SELECT provider_event_id FROM licenses').get().provider_event_id, 'ORDER-12345');
+  assert.equal(fixture.emails.length, 1);
+});

@@ -29,13 +29,13 @@ real customers must use HTTPS.
 
 ## Selling a license
 ```
-python admin.py create-key --days 7 --note "order #123, John on Discord"
+python admin.py create-key --days 30 --note "order #123, John on Discord"
 ```
 prints a key like `AB12C-DE34F-GH56I-JK78L`. Send that to the customer. It locks itself to
 their PC the first time the game launches with it.
 
-Day/week/month/year tiers: `--days 3`, `--days 7`, `--days 30`, `--days 365` (only these four
-are accepted, matching what you asked for).
+License durations: `--days 30`, `--days 180`, `--days 270`, or `--days 365`.
+These correspond to the one-month, six-month, nine-month, and one-year passes.
 
 ## Managing licenses
 - `python admin.py list` - see every key, its status, hwid, expiry.

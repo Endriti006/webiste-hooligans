@@ -38,6 +38,12 @@ export function openLicenseDatabase(databasePath) {
       if (!columns.has('email')) {
         db.exec('ALTER TABLE licenses ADD COLUMN email TEXT');
       }
+      if (!columns.has('payment_provider')) {
+        db.exec('ALTER TABLE licenses ADD COLUMN payment_provider TEXT');
+      }
+      if (!columns.has('provider_event_id')) {
+        db.exec('ALTER TABLE licenses ADD COLUMN provider_event_id TEXT');
+      }
 
       db.exec(`
         CREATE TABLE IF NOT EXISTS login_codes (
@@ -48,13 +54,15 @@ export function openLicenseDatabase(databasePath) {
           created_at TEXT NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS processed_events (
-          event_id TEXT PRIMARY KEY,
-          checkout_session_id TEXT NOT NULL UNIQUE,
+        CREATE TABLE IF NOT EXISTS processed_payments (
+          payment_provider TEXT NOT NULL CHECK (payment_provider IN ('paddle', 'paypal')),
+          provider_event_id TEXT NOT NULL,
           license_key TEXT NOT NULL,
           email TEXT NOT NULL,
+          is_renewal INTEGER NOT NULL DEFAULT 0,
           email_sent INTEGER NOT NULL DEFAULT 0,
-          created_at TEXT NOT NULL
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (payment_provider, provider_event_id)
         );
 
         CREATE TABLE IF NOT EXISTS hwid_resets (
@@ -62,6 +70,7 @@ export function openLicenseDatabase(databasePath) {
           reset_at TEXT NOT NULL
         );
       `);
+      db.exec('DROP TABLE IF EXISTS processed_events');
     });
     migrate.immediate();
     db.pragma('journal_mode = WAL');

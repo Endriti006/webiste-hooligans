@@ -3,7 +3,8 @@ import cookieParser from 'cookie-parser';
 import { config as loadEnvironment } from 'dotenv';
 import http from 'node:http';
 import jwt from 'jsonwebtoken';
-import Stripe from 'stripe';
+import { Paddle, Environment as PaddleEnvironment } from '@paddle/paddle-node-sdk';
+import { Client as PayPalClient, Environment as PayPalEnvironment, OrdersController } from '@paypal/paypal-server-sdk';
 import { randomInt, createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -11,15 +12,14 @@ import { fileURLToPath } from 'node:url';
 import { createEmailSender, licenseEmail, loginCodeEmail } from './email.js';
 import { openLicenseDatabase } from './database.js';
 import {
-  addDays,
-  generateLicenseKey,
-  getPriceConfiguration,
+  getPaddlePriceConfiguration,
+  getPayPalPriceConfiguration,
   licenseReference,
   normalizeEmail,
-  referencesMatch,
-  TIERS
+  referencesMatch
 } from './license.js';
 import { checkLimits, InMemoryRateLimiter } from './rate-limit.js';
+import { createPaymentHandlers, PaymentError } from './payments.js';
 
 const websiteRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 loadEnvironment({ path: resolve(websiteRoot, '.env') });
@@ -32,12 +32,17 @@ function requiredEnvironment(name) {
   return value;
 }
 
-const stripeSecret = requiredEnvironment('STRIPE_SECRET_KEY');
-const stripeWebhookSecret = requiredEnvironment('STRIPE_WEBHOOK_SECRET');
+const paddleApiKey = requiredEnvironment('PADDLE_API_KEY');
+const paddleWebhookSecret = requiredEnvironment('PADDLE_WEBHOOK_SECRET');
+const paddleClientToken = requiredEnvironment('PADDLE_CLIENT_TOKEN');
 const jwtSecret = requiredEnvironment('JWT_SECRET');
 const databasePath = requiredEnvironment('LICENSE_DB_PATH');
 const resendApiKey = requiredEnvironment('RESEND_API_KEY');
 const emailFrom = requiredEnvironment('EMAIL_FROM');
+const paypalClientId = requiredEnvironment('PAYPAL_CLIENT_ID');
+const paypalClientSecret = requiredEnvironment('PAYPAL_CLIENT_SECRET');
+const paypalEnvironment = requiredEnvironment('PAYPAL_ENV').toLowerCase();
+const paddleEnvironment = (process.env.PADDLE_ENV || 'production').trim().toLowerCase();
 const appUrl = (process.env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
 const port = Number(process.env.PORT || 3000);
 const trustProxy = Number(process.env.TRUST_PROXY || 0);
@@ -51,11 +56,47 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 if (!Number.isInteger(trustProxy) || trustProxy < 0) {
   throw new Error('TRUST_PROXY must be a non-negative integer');
 }
-const stripePriceTiers = getPriceConfiguration(process.env);
+if (!['sandbox', 'live'].includes(paypalEnvironment)) {
+  throw new Error('PAYPAL_ENV must be either sandbox or live');
+}
+if (!['sandbox', 'production'].includes(paddleEnvironment)) {
+  throw new Error('PADDLE_ENV must be either sandbox or production');
+}
+const paddlePriceTiers = getPaddlePriceConfiguration(process.env);
+const paypalCurrency = (process.env.PAYPAL_CURRENCY || 'USD').trim().toUpperCase();
+const paypalPrices = getPayPalPriceConfiguration({
+  ...process.env,
+  PAYPAL_CURRENCY: paypalCurrency
+});
 
-const stripe = new Stripe(stripeSecret);
+const paddle = new Paddle(paddleApiKey, {
+  environment: paddleEnvironment === 'sandbox' ? PaddleEnvironment.sandbox : PaddleEnvironment.production
+});
+const paypalClient = new PayPalClient({
+  environment: paypalEnvironment === 'live' ? PayPalEnvironment.Production : PayPalEnvironment.Sandbox,
+  clientCredentialsAuthCredentials: {
+    oAuthClientId: paypalClientId,
+    oAuthClientSecret: paypalClientSecret
+  }
+});
+const paypalOrders = new OrdersController(paypalClient);
 const db = openLicenseDatabase(resolve(websiteRoot, databasePath));
 const sendEmail = createEmailSender(resendApiKey, emailFrom);
+const paymentHandlers = createPaymentHandlers({
+  db,
+  sendEmail,
+  jwtSecret,
+  paddle,
+  paddleWebhookSecret,
+  paddleClientToken,
+  paddleEnvironment,
+  paddlePriceTiers,
+  paypalOrders,
+  paypalPrices,
+  paypalClientId,
+  paypalCurrency,
+  appUrl
+});
 const limiter = new InMemoryRateLimiter();
 const app = express();
 const sessionCookieName = 'hooligans_session';
@@ -186,128 +227,9 @@ function proxyLicenseRequest(request, response) {
 }
 
 app.post(
-  '/api/stripe-webhook',
+  '/api/paddle-webhook',
   express.raw({ type: 'application/json' }),
-  asyncHandler(async (request, response) => {
-    let event;
-    try {
-      event = stripe.webhooks.constructEvent(
-        request.body,
-        request.headers['stripe-signature'],
-        stripeWebhookSecret
-      );
-    } catch (error) {
-      console.warn('Rejected Stripe webhook with an invalid signature.');
-      throw new HttpError(400, 'Invalid Stripe webhook signature.');
-    }
-
-    if (!['checkout.session.completed', 'checkout.session.async_payment_succeeded'].includes(event.type)) {
-      response.json({ received: true });
-      return;
-    }
-
-    const session = event.data.object;
-    if (session.mode !== 'payment' || session.payment_status !== 'paid') {
-      response.json({ received: true });
-      return;
-    }
-
-    const alreadyProcessed = db.prepare(`
-      SELECT event_id, checkout_session_id, license_key, email, email_sent
-      FROM processed_events
-      WHERE event_id = ? OR checkout_session_id = ?
-    `).get(event.id, session.id);
-
-    let processed = alreadyProcessed;
-    if (!processed) {
-      const items = await stripe.checkout.sessions.listLineItems(session.id, { limit: 2 });
-      if (items.data.length !== 1 || items.data[0].quantity !== 1) {
-        throw new Error(`Checkout session ${session.id} must contain exactly one item`);
-      }
-
-      const priceId = typeof items.data[0].price === 'string'
-        ? items.data[0].price
-        : items.data[0].price?.id;
-      const tier = stripePriceTiers.get(priceId);
-      if (!tier) {
-        throw new Error(`Checkout session ${session.id} used an unmapped Stripe Price ID`);
-      }
-
-      const email = normalizeEmail(session.customer_details?.email || session.customer_email);
-      if (!email) {
-        throw new Error(`Checkout session ${session.id} did not provide a valid customer email`);
-      }
-
-      const renewalReference = session.metadata?.license_ref;
-      const now = new Date();
-      const expiresAt = addDays(now, TIERS[tier].days).toISOString();
-      const createdAt = now.toISOString();
-      const transaction = db.transaction(() => {
-        const duplicate = db.prepare(`
-          SELECT event_id, checkout_session_id, license_key, email, email_sent
-          FROM processed_events
-          WHERE event_id = ? OR checkout_session_id = ?
-        `).get(event.id, session.id);
-        if (duplicate) {
-          return duplicate;
-        }
-
-        let key;
-        if (renewalReference) {
-          key = findOwnedKeyByReference(email, renewalReference);
-          if (!key) {
-            throw new Error(`Renewal for checkout session ${session.id} does not match a license for its customer`);
-          }
-
-          const current = db.prepare(`
-            SELECT expires_at FROM licenses
-            WHERE "key" = ? AND lower(email) = ?
-          `).get(key, email);
-          const currentExpiry = current?.expires_at ? new Date(current.expires_at) : null;
-          const start = currentExpiry && !Number.isNaN(currentExpiry.getTime()) && currentExpiry > now
-            ? currentExpiry
-            : now;
-          db.prepare(`
-            UPDATE licenses SET expires_at = ?, status = 'active'
-            WHERE "key" = ? AND lower(email) = ?
-          `).run(addDays(start, TIERS[tier].days).toISOString(), key, email);
-        } else {
-          key = generateLicenseKey();
-          db.prepare(`
-            INSERT INTO licenses (
-              "key", hwid, status, expires_at, created_at, activated_at,
-              last_seen_at, activation_count, note, email
-            ) VALUES (?, NULL, 'active', ?, ?, NULL, NULL, 0, ?, ?)
-          `).run(key, expiresAt, createdAt, 'Purchased via website', email);
-        }
-
-        db.prepare(`
-          INSERT INTO processed_events (
-            event_id, checkout_session_id, license_key, email, email_sent, created_at
-          ) VALUES (?, ?, ?, ?, 0, ?)
-        `).run(event.id, session.id, key, email, createdAt);
-
-        return {
-          event_id: event.id,
-          checkout_session_id: session.id,
-          license_key: key,
-          email,
-          email_sent: 0
-        };
-      });
-
-      processed = transaction();
-    }
-
-    if (!processed.email_sent) {
-      const email = licenseEmail(processed.license_key, Boolean(session.metadata?.license_ref));
-      await sendEmail({ to: processed.email, ...email });
-      db.prepare('UPDATE processed_events SET email_sent = 1 WHERE event_id = ?')
-        .run(processed.event_id);
-    }
-
-    response.json({ received: true });
-  })
+  asyncHandler(paymentHandlers.paddleWebhook)
 );
 
 app.use((request, response, next) => {
@@ -321,40 +243,29 @@ app.use((request, response, next) => {
 app.use(express.json({ limit: '16kb' }));
 app.use(cookieParser());
 
-app.post('/api/checkout', (request, response, next) => {
-  if (request.body?.licenseRef !== undefined) {
+function authorizePaddleCheckout(request, response, next) {
+  if (request.body?.licenseRef !== undefined || request.cookies?.[sessionCookieName]) {
     authorize(request, response, next);
     return;
   }
   next();
-}, asyncHandler(async (request, response) => {
-  const tier = typeof request.body?.tier === 'string' ? request.body.tier : '';
-  if (!Object.hasOwn(TIERS, tier)) {
-    throw new HttpError(400, 'Choose a valid license duration.');
-  }
+}
 
-  const licenseRef = request.body?.licenseRef;
-  const checkoutOptions = {
-    mode: 'payment',
-    payment_method_types: ['card'],
-    customer_creation: 'always',
-    line_items: [{ price: process.env[TIERS[tier].priceEnv], quantity: 1 }],
-    success_url: `${appUrl}/success`,
-    cancel_url: `${appUrl}/checkout?tier=${encodeURIComponent(tier)}&cancelled=1`
-  };
-
-  if (licenseRef !== undefined) {
-    if (typeof licenseRef !== 'string' ||
-        !findOwnedKeyByReference(request.account.email, licenseRef)) {
-      throw new HttpError(404, 'That license could not be found in your account.');
-    }
-    checkoutOptions.customer_email = request.account.email;
-    checkoutOptions.metadata = { license_ref: licenseRef };
-  }
-
-  const session = await stripe.checkout.sessions.create(checkoutOptions);
-  response.json({ url: session.url });
-}));
+app.get('/api/payment-config', paymentHandlers.getPaymentConfig);
+app.post(
+  '/api/checkout/paddle',
+  authorizePaddleCheckout,
+  asyncHandler(paymentHandlers.createPaddleCheckout)
+);
+app.post(
+  '/api/paypal/create-order',
+  authorizeRenewal,
+  asyncHandler(paymentHandlers.createPayPalOrder)
+);
+app.post(
+  '/api/paypal/capture-order',
+  asyncHandler(paymentHandlers.capturePayPalOrder)
+);
 
 app.post('/api/account/request-login', asyncHandler(async (request, response) => {
   const email = normalizeEmail(request.body?.email);
@@ -548,7 +459,7 @@ app.use((error, request, response, next) => {
     return;
   }
 
-  if (error instanceof HttpError) {
+  if (error instanceof HttpError || error instanceof PaymentError) {
     response.status(error.status).json({ error: error.message });
     return;
   }

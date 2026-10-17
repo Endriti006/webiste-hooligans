@@ -20,15 +20,19 @@ existing Python service at least once to initialize its database, then point
 `LICENSE_DB_PATH` at that exact file. On its first successful startup, the
 website backend checks the `licenses` schema and adds an `email TEXT` column
 only if it is not already present. It enables SQLite WAL mode and uses a
-5-second busy timeout. Website-specific login codes, processed Stripe events,
+5-second busy timeout. Website-specific login codes, processed payment events,
 and hardware-reset timestamps are stored in separate tables in that same
 database.
+The migration adds the provider metadata columns to `licenses` and replaces
+the obsolete payment-event table with `processed_payments`; existing license
+rows remain intact, while the old provider-specific event history is not kept.
 
 ## Requirements and environment
 
 - Node.js 20.19+ (or 22.12+; required by the frontend build tooling)
 - The existing Python license server and its initialized `licenses.db`
-- A Stripe account with one-time prices and a webhook endpoint
+- A Paddle account with four one-time prices and a notification destination
+- A PayPal Business account with REST API credentials
 - A Resend account and verified sender address
 
 Copy `website/.env.example` to `website/.env` and set:
@@ -36,15 +40,44 @@ Copy `website/.env.example` to `website/.env` and set:
 | Variable | Purpose |
 | --- | --- |
 | `PORT` | Express listen port (default `3000`) |
-| `APP_URL` | Public frontend base URL used for Stripe return links |
+| `APP_URL` | Public frontend base URL used for Paddle and PayPal return links |
 | `TRUST_PROXY` | Number of trusted reverse proxies; leave `0` for local development and set appropriately behind a proxy |
 | `LICENSE_DB_PATH` | Absolute path to the exact `licenses.db` used by `website/app.py` |
-| `STRIPE_SECRET_KEY` | Stripe secret API key; use a test key locally |
-| `STRIPE_WEBHOOK_SECRET` | Signing secret for the Stripe webhook endpoint |
-| `STRIPE_PRICE_3D`, `STRIPE_PRICE_7D`, `STRIPE_PRICE_30D`, `STRIPE_PRICE_365D` | The unique Stripe Price IDs for the four access durations |
+| `PADDLE_API_KEY` | Paddle API key used by the official server SDK |
+| `PADDLE_WEBHOOK_SECRET` | Notification destination secret used by SDK signature verification |
+| `PADDLE_CLIENT_TOKEN` | Public Paddle.js client-side token, returned by the payment-config endpoint |
+| `PADDLE_ENV` | `sandbox` for testing or `production` for live Paddle |
+| `PADDLE_PRICE_1M`, `PADDLE_PRICE_6M`, `PADDLE_PRICE_9M`, `PADDLE_PRICE_12M` | Distinct Paddle price IDs mapped to 30, 180, 270, and 365 license days |
+| `PAYPAL_CLIENT_ID` | PayPal REST application client ID; it is exposed to the browser only for the official Buttons SDK |
+| `PAYPAL_CLIENT_SECRET` | PayPal REST application secret |
+| `PAYPAL_ENV` | Required: `sandbox` or `live` |
+| `PAYPAL_CURRENCY` | Three-letter currency code for all PayPal prices (defaults to `USD`) |
+| `PAYPAL_PRICE_1M`, `PAYPAL_PRICE_6M`, `PAYPAL_PRICE_9M`, `PAYPAL_PRICE_12M` | Positive one-time PayPal prices in EUR, matching the Paddle tiers (50, 250, 350, 450) |
 | `RESEND_API_KEY` | Resend API key used to send license keys and sign-in codes |
 | `EMAIL_FROM` | Verified sender, for example `HooligansBot <licenses@example.com>` |
 | `JWT_SECRET` | At least 32 random characters; keep it private and identical across Node instances |
+
+Paddle prices are created in Paddle and used by Paddle.js as hosted checkout
+items. Each checkout is a one-time purchase; license durations are approximated
+as 30, 180, 270, and 365 days. PayPal prices are configured as amounts in
+`PAYPAL_PRICE_*`; the backend creates a PayPal Orders API v2 one-time `CAPTURE`
+order and verifies its completed capture and exact amount/currency before
+issuing a key. Keep amounts and EUR currency synchronized between Paddle and
+PayPal.
+
+For local sandbox checkout, create a **client-side token** under Paddle
+Sandbox > My account > Settings > Authentication > Client-side tokens, then set
+`PADDLE_CLIENT_TOKEN` to that `test_...` token and `PADDLE_ENV=sandbox` in
+`website/.env`. The backend returns only this public token to the browser;
+`PADDLE_API_KEY` and `PADDLE_WEBHOOK_SECRET` remain server-only. The four
+pricing-page buttons open Paddle Checkout directly. When a valid website
+session exists, the backend obtains the account email from the signed session,
+prefills checkout, and signs the account association in Paddle custom data.
+
+Run locally from the `website` directory with `npm run dev`. The frontend runs
+at `http://localhost:5173` and proxies API requests to the backend on port
+`3000`. Sandbox checkout requires a complete `website/.env`, a working shared
+license database, and a configured default payment link in Paddle Sandbox.
 
 The IP/email rate limiter is in memory and therefore only coordinates limits
 within one Node process. Run a single backend instance, or replace it with a
@@ -55,27 +88,34 @@ Windows value can be an absolute path such as
 `C:\path\to\project\website\licenses.db`. Relative paths are resolved from the
 `website` directory. Never commit real API keys or secrets.
 
-## Create the four Stripe Prices
+## Configure Paddle and PayPal
 
-In Stripe Dashboard, create four **one-time** prices for the product. Choose
-the currency and actual amounts you intend to charge. Copy each Price ID
-(starting with `price_`) into its matching `STRIPE_PRICE_*` variable. Keep all
-four IDs distinct. The website shows `$__.__` as an intentional price
-placeholder; update the plan display in `website/frontend/src/App.jsx` to
-match your published amounts.
+In Paddle, create four one-time prices in EUR: 1 month (30 days) for €50,
+6 months (180 days) for €250, 9 months (270 days) for €350, and 1 year
+(365 days) for €450. Copy their unique `pri_` IDs into `PADDLE_PRICE_1M`,
+`PADDLE_PRICE_6M`, `PADDLE_PRICE_9M`, and `PADDLE_PRICE_12M`. Set
+`PADDLE_ENV=sandbox` while testing, then
+`production` for live checkout. Paddle.js uses the public `PADDLE_CLIENT_TOKEN`
+through the backend's `/api/payment-config` endpoint.
 
-Configure a Stripe webhook destination at
-`https://YOUR_DOMAIN/api/stripe-webhook` and subscribe to:
+Create a Paddle notification destination at
+`https://YOUR_DOMAIN/api/paddle-webhook`, subscribe to
+`transaction.completed`, and set the destination's secret as
+`PADDLE_WEBHOOK_SECRET`. The official Paddle Node SDK verifies the
+`paddle-signature` against the raw webhook body before processing it.
 
-- `checkout.session.completed`
-- `checkout.session.async_payment_succeeded`
+In PayPal Developer Dashboard, create a REST app and set its client ID and
+secret in `PAYPAL_CLIENT_ID` and `PAYPAL_CLIENT_SECRET`. Use `PAYPAL_ENV=sandbox`
+and sandbox credentials during testing; set `PAYPAL_ENV=live` and live
+credentials for production. Set `PAYPAL_CURRENCY` and the four
+`PAYPAL_PRICE_*` amounts. PayPal checkout uses the official
+`@paypal/paypal-server-sdk` with Orders API v2 create, get, and capture calls;
+these are one-time payments, not subscriptions.
 
-Put the endpoint's signing secret in `STRIPE_WEBHOOK_SECRET`. The backend
-validates the signature against the raw request body before processing the
-event. It maps the session's Stripe Price ID to 3, 7, 30, or 365 days and
-records processed event/session IDs transactionally so Stripe retries cannot
-issue a duplicate key or renewal. A payment email that fails to send remains
-eligible for retry.
+Payment issuances are stored in the provider-neutral `processed_payments`
+table and marked with `payment_provider` and `provider_event_id` on the
+associated license. Provider retries do not issue duplicate keys or renewals;
+failed email delivery can be retried.
 
 ## Run locally
 
@@ -85,14 +125,15 @@ eligible for retry.
    `LICENSE_DB_PATH` and `PRIVATE_KEY_XML` in this terminal session first;
    Python does not load `website/.env` automatically.
 2. In `website`, copy `.env.example` to `.env`, set `LICENSE_DB_PATH` to the
-   same database file, and fill in Stripe test keys/prices plus Resend test
-   credentials.
+   same database file, and fill in Paddle sandbox credentials/price IDs,
+   PayPal sandbox credentials/prices, and Resend credentials.
 3. From the `website` directory run `npm install`, then `npm run dev`.
    Vite serves the frontend at `http://localhost:5173` and proxies `/api`
    requests to Express on port `3000`.
-4. For local Stripe webhook testing, forward the two events above to
-   `http://localhost:3000/api/stripe-webhook` with the Stripe CLI and use the
-   CLI-provided signing secret as `STRIPE_WEBHOOK_SECRET`.
+4. For Paddle webhook testing, configure the sandbox notification destination
+   to reach `http://localhost:3000/api/paddle-webhook`, using the Paddle
+   destination secret as `PADDLE_WEBHOOK_SECRET`. For local payment testing,
+   use Paddle sandbox prices and PayPal sandbox buyer/business accounts.
 5. To make a production frontend bundle, run `npm run build`. Start the Node
    backend with `npm start`; it serves the built frontend when
    `frontend/dist` exists. Keep the Python service and Node process pointed at

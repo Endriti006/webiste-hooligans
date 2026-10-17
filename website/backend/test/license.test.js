@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addDays, generateLicenseKey, getPriceConfiguration, licenseReference, normalizeEmail, referencesMatch, TIERS } from '../src/license.js';
+import { addDays, generateLicenseKey, getPaddlePriceConfiguration, getPayPalPriceConfiguration, isValidRenewalProof, licenseReference, normalizeEmail, referencesMatch, renewalProof, TIERS } from '../src/license.js';
 import { InMemoryRateLimiter } from '../src/rate-limit.js';
 
 test('license keys use four groups of five uppercase letters and digits', () => {
@@ -10,26 +10,50 @@ test('license keys use four groups of five uppercase letters and digits', () => 
   }
 });
 
-test('tier configuration has the four required day counts and distinct Stripe prices', () => {
+test('tier configuration maps all four durations to distinct Paddle prices', () => {
   assert.deepEqual(
     Object.fromEntries(Object.entries(TIERS).map(([tier, config]) => [tier, config.days])),
-    { '3d': 3, '7d': 7, '30d': 30, '365d': 365 }
+    { '1m': 30, '6m': 180, '9m': 270, '12m': 365 }
   );
 
-  const prices = getPriceConfiguration({
-    STRIPE_PRICE_3D: 'price_3',
-    STRIPE_PRICE_7D: 'price_7',
-    STRIPE_PRICE_30D: 'price_30',
-    STRIPE_PRICE_365D: 'price_365'
+  const prices = getPaddlePriceConfiguration({
+    PADDLE_PRICE_1M: 'pri_01m561f841xt3cr8gey0804ycm',
+    PADDLE_PRICE_6M: 'pri_01m561h1d7b1nh80zqd3wtpzpt',
+    PADDLE_PRICE_9M: 'pri_01m561hns8f0e0753pap8mh55q',
+    PADDLE_PRICE_12M: 'pri_01m561j9anw2bvdhc71vdfpp94'
   });
-  assert.equal(prices.get('price_30'), '30d');
-  assert.throws(() => getPriceConfiguration({}), /STRIPE_PRICE_3D/);
-  assert.throws(() => getPriceConfiguration({
-    STRIPE_PRICE_3D: 'same',
-    STRIPE_PRICE_7D: 'same',
-    STRIPE_PRICE_30D: 'price_30',
-    STRIPE_PRICE_365D: 'price_365'
-  }), /unique Stripe Price ID/);
+  assert.equal(prices.get('pri_01m561f841xt3cr8gey0804ycm'), '1m');
+  assert.throws(() => getPaddlePriceConfiguration({}), /PADDLE_PRICE_1M/);
+  assert.throws(() => getPaddlePriceConfiguration({
+    PADDLE_PRICE_1M: 'same',
+    PADDLE_PRICE_6M: 'same',
+    PADDLE_PRICE_9M: 'pri_01m561hns8f0e0753pap8mh55q',
+    PADDLE_PRICE_12M: 'pri_01m561j9anw2bvdhc71vdfpp94'
+  }), /unique Paddle Price ID/);
+});
+
+test('PayPal price configuration validates fixed amounts and currency', () => {
+  const prices = getPayPalPriceConfiguration({
+    PAYPAL_CURRENCY: 'eur',
+    PAYPAL_PRICE_1M: '50',
+    PAYPAL_PRICE_6M: '250',
+    PAYPAL_PRICE_9M: '350',
+    PAYPAL_PRICE_12M: '450'
+  });
+  assert.deepEqual(prices.get('1m'), { amount: '50.00', currency: 'EUR' });
+  assert.throws(() => getPayPalPriceConfiguration({
+    PAYPAL_PRICE_1M: '0',
+    PAYPAL_PRICE_6M: '250',
+    PAYPAL_PRICE_9M: '350',
+    PAYPAL_PRICE_12M: '450'
+  }), /positive amount/);
+  assert.throws(() => getPayPalPriceConfiguration({
+    PAYPAL_CURRENCY: 'EURO',
+    PAYPAL_PRICE_1M: '50',
+    PAYPAL_PRICE_6M: '250',
+    PAYPAL_PRICE_9M: '350',
+    PAYPAL_PRICE_12M: '450'
+  }), /three-letter/);
 });
 
 test('license references are stable and do not compare equal for a different key', () => {
@@ -43,6 +67,13 @@ test('date extension adds whole days and email normalization is predictable', ()
   assert.equal(addDays(new Date('2026-01-01T00:00:00.000Z'), 3).toISOString(), '2026-01-04T00:00:00.000Z');
   assert.equal(normalizeEmail('  Customer@Example.com  '), 'customer@example.com');
   assert.equal(normalizeEmail('invalid address'), null);
+});
+
+test('renewal proofs bind account email, license reference, and tier', () => {
+  const proof = renewalProof('owner@example.com', 'a'.repeat(64), '1m', 'secret');
+  assert.equal(isValidRenewalProof('owner@example.com', 'a'.repeat(64), '1m', 'secret', proof), true);
+  assert.equal(isValidRenewalProof('other@example.com', 'a'.repeat(64), '1m', 'secret', proof), false);
+  assert.equal(isValidRenewalProof('owner@example.com', 'a'.repeat(64), '6m', 'secret', proof), false);
 });
 
 test('in-memory rate limiter blocks requests after its configured allowance', () => {

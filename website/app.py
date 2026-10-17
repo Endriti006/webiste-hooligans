@@ -12,7 +12,7 @@ to this server ONLY - as the PRIVATE_KEY_XML environment variable, never committ
 to source control, never copied into the plugin or installer.
 
 Run locally:   uvicorn app:app --reload --port 8443
-Admin tasks:    python admin.py create-key --days 7 --note "order #123"
+Admin tasks:    python admin.py create-key --days 30 --note "order #123"
 """
 import base64
 import hashlib
