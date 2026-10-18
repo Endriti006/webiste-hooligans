@@ -143,6 +143,14 @@ function authorize(request, response, next) {
   }
 }
 
+function authorizeRenewal(request, response, next) {
+  if (request.body?.licenseRef !== undefined) {
+    authorize(request, response, next);
+    return;
+  }
+  next();
+}
+
 function codeHash(email, code) {
   return createHmac('sha256', jwtSecret).update(`${email}:${code}`).digest('hex');
 }
