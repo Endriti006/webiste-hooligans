@@ -32,8 +32,8 @@ Set these variables in the service's **Variables** panel:
 | `PRIVATE_KEY_XML` | The complete RSA private-key XML expected by `website/app.py`; store it as a secret and never commit it |
 | `PADDLE_API_KEY` | Paddle API key |
 | `PADDLE_WEBHOOK_SECRET` | Paddle notification destination signature secret |
-| `PADDLE_CLIENT_TOKEN` | Public Paddle.js client token |
-| `PADDLE_ENV` | `production` for live Paddle or `sandbox` for testing |
+| `PADDLE_CLIENT_TOKEN` | Public Paddle.js client token; use a `test_` token for sandbox |
+| `PADDLE_ENV` | Required: `sandbox` for testing or `production` for live Paddle |
 | `PADDLE_PRICE_1M` | Paddle Price ID for the 1-month pass (30 days) |
 | `PADDLE_PRICE_6M` | Paddle Price ID for the 6-month pass (180 days) |
 | `PADDLE_PRICE_9M` | Paddle Price ID for the 9-month pass (270 days) |
@@ -61,6 +61,12 @@ uses EUR 50, 250, 350, and 450.
 After deployment, configure a Paddle notification destination at
 `https://YOUR_PUBLIC_DOMAIN/api/paddle-webhook` and subscribe to
 `transaction.completed`.
+
+In Paddle, open **Checkout > Checkout configuration** and set the **Default
+payment link** to your sandbox checkout page while testing. Use a real,
+approved domain for live checkout; `localhost` is acceptable only in sandbox.
+The pricing page previews the four configured one-time prices in the visitor's
+local currency and opens the matching price in a one-page Paddle overlay.
 
 ## Request routing
 

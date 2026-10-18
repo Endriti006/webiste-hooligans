@@ -35,6 +35,7 @@ function requiredEnvironment(name) {
 const paddleApiKey = requiredEnvironment('PADDLE_API_KEY');
 const paddleWebhookSecret = requiredEnvironment('PADDLE_WEBHOOK_SECRET');
 const paddleClientToken = requiredEnvironment('PADDLE_CLIENT_TOKEN');
+const paddleEnvironment = requiredEnvironment('PADDLE_ENV').toLowerCase();
 const jwtSecret = requiredEnvironment('JWT_SECRET');
 const databasePath = requiredEnvironment('LICENSE_DB_PATH');
 const resendApiKey = requiredEnvironment('RESEND_API_KEY');
@@ -42,7 +43,6 @@ const emailFrom = requiredEnvironment('EMAIL_FROM');
 const paypalClientId = requiredEnvironment('PAYPAL_CLIENT_ID');
 const paypalClientSecret = requiredEnvironment('PAYPAL_CLIENT_SECRET');
 const paypalEnvironment = requiredEnvironment('PAYPAL_ENV').toLowerCase();
-const paddleEnvironment = (process.env.PADDLE_ENV || 'production').trim().toLowerCase();
 const appUrl = (process.env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
 const port = Number(process.env.PORT || 3000);
 const trustProxy = Number(process.env.TRUST_PROXY || 0);
@@ -61,6 +61,9 @@ if (!['sandbox', 'live'].includes(paypalEnvironment)) {
 }
 if (!['sandbox', 'production'].includes(paddleEnvironment)) {
   throw new Error('PADDLE_ENV must be either sandbox or production');
+}
+if (paddleEnvironment === 'sandbox' && !paddleClientToken.startsWith('test_')) {
+  throw new Error('PADDLE_CLIENT_TOKEN must be a sandbox test_ token when PADDLE_ENV=sandbox');
 }
 const paddlePriceTiers = getPaddlePriceConfiguration(process.env);
 const paypalCurrency = (process.env.PAYPAL_CURRENCY || 'USD').trim().toUpperCase();

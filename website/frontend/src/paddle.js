@@ -1,38 +1,17 @@
-const paddleScriptUrl = 'https://cdn.paddle.com/paddle/v2/paddle.js';
-const paddleListeners = new Set();
+import { initializePaddle as initializePaddleJs } from '@paddle/paddle-js';
 
-let paddleScriptPromise;
+const paddleListeners = new Set();
+const tierIds = ['1m', '6m', '9m', '12m'];
+
 let paddleInitializationPromise;
 let paddleInitializationKey;
-
-function loadPaddle() {
-  if (window.Paddle) {
-    return Promise.resolve(window.Paddle);
-  }
-  if (paddleScriptPromise) {
-    return paddleScriptPromise;
-  }
-
-  paddleScriptPromise = new Promise((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = paddleScriptUrl;
-    script.async = true;
-    script.onload = () => window.Paddle
-      ? resolve(window.Paddle)
-      : reject(new Error('Paddle.js did not initialize.'));
-    script.onerror = () => reject(new Error('Paddle.js could not be loaded.'));
-    document.head.appendChild(script);
-  }).catch((error) => {
-    paddleScriptPromise = null;
-    throw error;
-  });
-
-  return paddleScriptPromise;
-}
 
 export function initializePaddle({ token, environment }) {
   if (!token || !['sandbox', 'production'].includes(environment)) {
     return Promise.reject(new Error('Paddle checkout is not configured correctly.'));
+  }
+  if (environment === 'sandbox' && !token.startsWith('test_')) {
+    return Promise.reject(new Error('Sandbox Paddle checkout requires a test_ client-side token.'));
   }
 
   const initializationKey = `${environment}:${token}`;
@@ -46,18 +25,18 @@ export function initializePaddle({ token, environment }) {
   }
 
   paddleInitializationKey = initializationKey;
-  paddleInitializationPromise = loadPaddle().then((paddle) => {
-    if (environment === 'sandbox') {
-      paddle.Environment.set('sandbox');
-    }
-    paddle.Initialize({
-      token,
-      eventCallback: (event) => {
-        for (const listener of paddleListeners) {
-          listener(event);
-        }
+  paddleInitializationPromise = initializePaddleJs({
+    token,
+    environment,
+    eventCallback: (event) => {
+      for (const listener of paddleListeners) {
+        listener(event);
       }
-    });
+    }
+  }).then((paddle) => {
+    if (!paddle) {
+      throw new Error('Paddle.js failed to initialize.');
+    }
     return paddle;
   }).catch((error) => {
     paddleInitializationPromise = null;
@@ -66,6 +45,32 @@ export function initializePaddle({ token, environment }) {
   });
 
   return paddleInitializationPromise;
+}
+
+export async function getPaddlePricePreviews(config) {
+  const paddle = await initializePaddle(config);
+  const priceIdByTier = Object.fromEntries(
+    Object.entries(config.paddlePrices || {}).map(([priceId, tier]) => [tier, priceId])
+  );
+
+  const previews = await Promise.all(tierIds.map(async (tier) => {
+    const priceId = priceIdByTier[tier];
+    if (!priceId) {
+      throw new Error(`Paddle price for the ${tier} license pass is not configured.`);
+    }
+
+    const preview = await paddle.PricePreview({
+      items: [{ priceId, quantity: 1 }],
+      ...(config.countryCode ? { address: { countryCode: config.countryCode } } : {})
+    });
+    const formattedTotal = preview.data?.details?.lineItems?.[0]?.formattedTotals?.total;
+    if (typeof formattedTotal !== 'string' || !formattedTotal) {
+      throw new Error(`Paddle did not return a price for the ${tier} license pass.`);
+    }
+    return [tier, formattedTotal];
+  }));
+
+  return Object.fromEntries(previews);
 }
 
 export function addPaddleEventListener(listener) {
@@ -96,8 +101,9 @@ export async function openPaddleCheckout(
       ...(customerEmail ? { customer: { email: customerEmail } } : {}),
       settings: {
         displayMode: 'overlay',
+        variant: 'one-page',
         theme: 'dark',
-        successUrl: `${window.location.origin}/success?provider=paddle`
+        successUrl: `${window.location.origin}/welcome`
       }
     });
   } catch (error) {

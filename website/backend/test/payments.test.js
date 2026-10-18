@@ -105,6 +105,9 @@ async function paymentFixture(context, { paddleEvent, paypalOrder, sendEmail } =
     handlers.paddleWebhook(request, response).catch(next);
   });
   app.use(express.json());
+  app.get('/api/payment-config', (request, response) => {
+    handlers.getPaymentConfig(request, response);
+  });
   app.post('/api/checkout/paddle', (request, response, next) => {
     handlers.createPaddleCheckout(request, response).catch(next);
   });
@@ -136,6 +139,28 @@ async function paymentFixture(context, { paddleEvent, paypalOrder, sendEmail } =
     request: (path, options = {}) => fetch(`http://127.0.0.1:${server.address().port}${path}`, options)
   };
 }
+
+test('Paddle payment config includes only a valid server-detected country code', async (context) => {
+  const fixture = await paymentFixture(context);
+  const withoutCountry = await fixture.request('/api/payment-config');
+  const withoutCountryConfig = await withoutCountry.json();
+  assert.equal(Object.hasOwn(withoutCountryConfig, 'countryCode'), false);
+
+  const vercelCountry = await fixture.request('/api/payment-config', {
+    headers: { 'x-vercel-ip-country': 'de' }
+  });
+  assert.equal((await vercelCountry.json()).countryCode, 'DE');
+
+  const cloudflareCountry = await fixture.request('/api/payment-config', {
+    headers: { 'cf-ipcountry': 'fr' }
+  });
+  assert.equal((await cloudflareCountry.json()).countryCode, 'FR');
+
+  const unknownCountry = await fixture.request('/api/payment-config', {
+    headers: { 'x-vercel-ip-country': 'OTHERS' }
+  });
+  assert.equal(Object.hasOwn(await unknownCountry.json(), 'countryCode'), false);
+});
 
 function paddleEvent({
   id = 'txn_123',

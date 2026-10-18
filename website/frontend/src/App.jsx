@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
-import { openPaddleCheckout } from './paddle.js';
+import { getPaddlePricePreviews, openPaddleCheckout } from './paddle.js';
 
 const plans = [
-  { id: '1m', days: '1 Month', price: '€50.00', detail: 'One month of full access' },
-  { id: '6m', days: '6 Months', price: '€250.00', detail: 'Six months of full access' },
-  { id: '9m', days: '9 Months', price: '€350.00', detail: 'Nine months of full access' },
-  { id: '12m', days: '1 Year', price: '€450.00', detail: 'Best for long-term use' }
+  { id: '1m', days: '1 Month', detail: 'One month of full access' },
+  { id: '6m', days: '6 Months', detail: 'Six months of full access' },
+  { id: '9m', days: '9 Months', detail: 'Nine months of full access' },
+  { id: '12m', days: '1 Year', detail: 'Best for long-term use' }
 ];
 
 function formatPrice(price) {
@@ -110,7 +110,9 @@ function ProductNotice() {
 function LandingPage() {
   const navigate = useNavigate();
   const [paymentConfig, setPaymentConfig] = useState(null);
+  const [pricePreviews, setPricePreviews] = useState({});
   const [configError, setConfigError] = useState('');
+  const [pricePreviewError, setPricePreviewError] = useState('');
   const [checkoutError, setCheckoutError] = useState('');
   const [busyTier, setBusyTier] = useState('');
   const [checkoutMessage, setCheckoutMessage] = useState('');
@@ -123,6 +125,17 @@ function LandingPage() {
       .catch((error) => { if (active) setConfigError(error.message); });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (!paymentConfig) return undefined;
+    let active = true;
+    setPricePreviews({});
+    setPricePreviewError('');
+    getPaddlePricePreviews(paymentConfig)
+      .then((previews) => { if (active) setPricePreviews(previews); })
+      .catch((error) => { if (active) setPricePreviewError(error.message); });
+    return () => { active = false; };
+  }, [paymentConfig]);
 
   useEffect(() => () => checkoutListenerRef.current?.(), []);
 
@@ -170,7 +183,7 @@ function LandingPage() {
       <main className="pricing-page">
         <section className="pricing-intro" id="passes">
           <h1>Choose your plan</h1>
-          <p>One key, one PC, full access. Pick the length that fits how long you&apos;re playing.</p>
+          <p>One key, one PC, full access. Pick the one-time pass that fits how long you&apos;re playing.</p>
         </section>
 
         <section className="plan-grid" aria-label="License plans">
@@ -181,14 +194,14 @@ function LandingPage() {
                 {highlighted && <span className="plan-ribbon">BEST VALUE</span>}
                 <h2>{plan.days}</h2>
                 <p className="plan-description">{plan.detail}</p>
-                <div className="plan-price">
-                  {plan.price}
+                <div className="plan-price" aria-live="polite">
+                  {pricePreviews[plan.id] || 'Loading price…'}
                   <span> one-time</span>
                 </div>
                 <button
                   className={highlighted ? 'button button-primary button-full' : 'button button-outline button-full'}
                   onClick={() => buyPlan(plan.id)}
-                  disabled={!paymentConfig || Boolean(busyTier)}
+                  disabled={!paymentConfig || !pricePreviews[plan.id] || Boolean(busyTier)}
                 >
                   {busyTier === plan.id ? 'Opening checkout…' : 'Get started'}
                 </button>
@@ -210,7 +223,9 @@ function LandingPage() {
         {checkoutMessage && <p className="form-hint" role="status">{checkoutMessage}</p>}
         {configError
           ? <p className="price-note" role="alert">Payment options could not be loaded: {configError}</p>
-          : <p className="price-note">Prices are one-time EUR payments. Paddle checkout is securely hosted.</p>}
+          : pricePreviewError
+            ? <p className="price-note" role="alert">Localized prices could not be loaded: {pricePreviewError}</p>
+            : <p className="price-note">One-time payment. Paddle displays the total in your local currency.</p>}
         {checkoutError && <p className="form-error" role="alert">{checkoutError}</p>}
         <p className="payment-note">Secure checkout via Paddle. Keys are emailed after payment is confirmed.</p>
         <ProductNotice />
@@ -285,7 +300,7 @@ function CheckoutPage() {
         checkout,
         (event) => {
           if (event.name === 'checkout.completed') {
-            navigate('/success?provider=paddle');
+            navigate('/welcome');
           } else if (event.name === 'checkout.closed') {
             setError('Checkout was closed. No payment was made.');
             setBusy(false);
@@ -611,6 +626,7 @@ export default function App() {
       <Routes>
         <Route path="/" element={<LandingPage />} />
         <Route path="/checkout" element={<CheckoutPage />} />
+        <Route path="/welcome" element={<SuccessPage />} />
         <Route path="/success" element={<SuccessPage />} />
         <Route path="/account" element={<AccountPage />} />
         <Route path="/faq" element={<FaqPage />} />

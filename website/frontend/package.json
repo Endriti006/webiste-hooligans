@@ -8,6 +8,7 @@
     "build": "vite build"
   },
   "dependencies": {
+    "@paddle/paddle-js": "^1.6.5",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^7.18.4"

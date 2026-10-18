@@ -253,10 +253,22 @@ export function createPaymentHandlers({
 
   return {
     getPaymentConfig(request, response) {
+      const countryHeader = request.headers?.['x-vercel-ip-country']
+        || request.headers?.['cf-ipcountry']
+        || request.headers?.['x-country-code'];
+      const candidateCountryCode = typeof countryHeader === 'string'
+        ? countryHeader.trim().toUpperCase()
+        : '';
+      const countryCode = /^[A-Z]{2}$/.test(candidateCountryCode) &&
+        !['XX', 'ZZ'].includes(candidateCountryCode)
+        ? candidateCountryCode
+        : undefined;
+
       response.json({
         paddleClientToken,
         paddleEnvironment,
         paddlePrices: Object.fromEntries(paddlePriceTiers),
+        ...(countryCode ? { countryCode } : {}),
         paypalPrices: Object.fromEntries(paypalPrices),
         paypalClientId,
         paypalCurrency

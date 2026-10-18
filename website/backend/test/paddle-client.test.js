@@ -6,6 +6,7 @@ test('Paddle checkout initializes once and opens each configured one-time price 
   const events = [];
   const opens = [];
   const environments = [];
+  const pricePreviewRequests = [];
   let initializeCount = 0;
   let paddleEventCallback;
   const paddle = {
@@ -14,15 +15,25 @@ test('Paddle checkout initializes once and opens each configured one-time price 
       initializeCount += 1;
       paddleEventCallback = eventCallback;
     },
+    PricePreview: async (request) => {
+      pricePreviewRequests.push(request);
+      return {
+        data: {
+          details: {
+            lineItems: [{ formattedTotals: { total: `localized-${request.items[0].priceId}` } }]
+          }
+        }
+      };
+    },
     Checkout: { open: (options) => opens.push(options) }
   };
   globalThis.window = {
-    Paddle: paddle,
+    PaddleBillingV1: paddle,
     location: { origin: 'http://localhost:5173' }
   };
 
   try {
-    const { openPaddleCheckout } = await import(
+    const { getPaddlePricePreviews, openPaddleCheckout } = await import(
       `../../frontend/src/paddle.js?test=${Date.now()}`
     );
     const prices = [
@@ -31,18 +42,30 @@ test('Paddle checkout initializes once and opens each configured one-time price 
       ['9m', 'pri_01m561hns8f0e0753pap8mh55q'],
       ['12m', 'pri_01m561j9anw2bvdhc71vdfpp94']
     ];
+    const config = {
+      token: 'test_sandbox_token',
+      environment: 'sandbox',
+      countryCode: 'US',
+      paddlePrices: Object.fromEntries(prices.map(([tier, priceId]) => [priceId, tier]))
+    };
+    const previews = await getPaddlePricePreviews(config);
+    await getPaddlePricePreviews({ ...config, countryCode: undefined });
 
     for (const [tier, priceId] of prices) {
       const unsubscribe = await openPaddleCheckout(
-        { token: 'test_sandbox_token', environment: 'sandbox' },
-        { priceId, customData: { tier } },
+        config,
+        {
+          priceId,
+          customerEmail: tier === '1m' ? 'customer@example.com' : undefined,
+          customData: { tier }
+        },
         (event) => events.push(event.name)
       );
       unsubscribe();
     }
 
     const cancellationUnsubscribe = await openPaddleCheckout(
-      { token: 'test_sandbox_token', environment: 'sandbox' },
+      config,
       { priceId: prices[0][1] },
       (event) => events.push(event.name)
     );
@@ -51,10 +74,31 @@ test('Paddle checkout initializes once and opens each configured one-time price 
     assert.equal(initializeCount, 1);
     assert.deepEqual(environments, ['sandbox']);
     assert.deepEqual(
+      previews,
+      Object.fromEntries(prices.map(([tier, priceId]) => [tier, `localized-${priceId}`]))
+    );
+    assert.deepEqual(
+      pricePreviewRequests,
+      [
+        ...prices.map(([, priceId]) => ({
+          items: [{ priceId, quantity: 1 }],
+          address: { countryCode: 'US' }
+        })),
+        ...prices.map(([, priceId]) => ({ items: [{ priceId, quantity: 1 }] }))
+      ]
+    );
+    assert.deepEqual(
       opens.map(({ items }) => items),
       [...prices, ['1m', prices[0][1]]].map(([, priceId]) => [{ priceId, quantity: 1 }])
     );
     assert.deepEqual(opens.slice(0, 4).map(({ customData }) => customData.tier), prices.map(([tier]) => tier));
+    assert.deepEqual(opens[0].customer, { email: 'customer@example.com' });
+    assert.deepEqual(opens[0].settings, {
+      displayMode: 'overlay',
+      variant: 'one-page',
+      theme: 'dark',
+      successUrl: 'http://localhost:5173/welcome'
+    });
     assert.deepEqual(events, ['checkout.closed']);
     cancellationUnsubscribe();
   } finally {
