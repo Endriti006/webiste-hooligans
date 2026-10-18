@@ -38,14 +38,14 @@ Set these variables in the service's **Variables** panel:
 | `PADDLE_PRICE_6M` | Paddle Price ID for the 6-month pass (180 days) |
 | `PADDLE_PRICE_9M` | Paddle Price ID for the 9-month pass (270 days) |
 | `PADDLE_PRICE_12M` | Paddle Price ID for the 1-year pass (365 days) |
-| `PAYPAL_CLIENT_ID` | PayPal REST application client ID |
-| `PAYPAL_CLIENT_SECRET` | PayPal REST application secret |
-| `PAYPAL_ENV` | `live` for production or `sandbox` for testing |
-| `PAYPAL_CURRENCY` | Three-letter currency code for PayPal amounts, e.g. `USD` |
-| `PAYPAL_PRICE_1M` | PayPal fixed amount for the 1-month pass |
-| `PAYPAL_PRICE_6M` | PayPal fixed amount for the 6-month pass |
-| `PAYPAL_PRICE_9M` | PayPal fixed amount for the 9-month pass |
-| `PAYPAL_PRICE_12M` | PayPal fixed amount for the 1-year pass |
+| `PAYPAL_CLIENT_ID` | Optional; set together with `PAYPAL_CLIENT_SECRET` to enable PayPal |
+| `PAYPAL_CLIENT_SECRET` | Optional; set together with `PAYPAL_CLIENT_ID` to enable PayPal |
+| `PAYPAL_ENV` | Required when PayPal is enabled: `live` or `sandbox` |
+| `PAYPAL_CURRENCY` | PayPal currency when enabled, e.g. `USD` |
+| `PAYPAL_PRICE_1M` | PayPal fixed amount for the 1-month pass; required when enabled |
+| `PAYPAL_PRICE_6M` | PayPal fixed amount for the 6-month pass; required when enabled |
+| `PAYPAL_PRICE_9M` | PayPal fixed amount for the 9-month pass; required when enabled |
+| `PAYPAL_PRICE_12M` | PayPal fixed amount for the 1-year pass; required when enabled |
 | `RESEND_API_KEY` | Resend transactional-email API key |
 | `EMAIL_FROM` | Verified sender, such as `HooligansBot <licenses@example.com>` |
 | `JWT_SECRET` | A private random secret of at least 32 characters |
@@ -57,6 +57,12 @@ Railway supplies `PORT`; do not override it. The image sets
 365 days. PayPal `PAYPAL_PRICE_*` values are one-time amount strings in the
 configured currency. Keep provider amounts synchronized; the current catalog
 uses EUR 50, 250, 350, and 450.
+
+PayPal is optional while setting up Paddle. Leave both PayPal client
+credentials unset to run Paddle-only; if either is set, provide both along
+with `PAYPAL_ENV` and all four PayPal prices. With PayPal disabled, its checkout
+button is hidden and its API endpoints return unavailable; Paddle checkout and
+webhook processing continue normally.
 
 After deployment, configure a Paddle notification destination at
 `https://YOUR_PUBLIC_DOMAIN/api/paddle-webhook` and subscribe to

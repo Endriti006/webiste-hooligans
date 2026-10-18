@@ -244,12 +244,14 @@ export function createPaymentHandlers({
   paddleEnvironment,
   paddlePriceTiers,
   paypalOrders,
-  paypalPrices,
   paypalClientId,
+  paypalEnabled = Boolean(paypalOrders && paypalClientId),
+  paypalPrices,
   paypalCurrency,
   appUrl
 }) {
   const issuePaidLicense = createAndEmailLicense({ db, sendEmail, jwtSecret });
+  const isPayPalEnabled = paypalEnabled && Boolean(paypalOrders && paypalClientId);
 
   return {
     getPaymentConfig(request, response) {
@@ -269,8 +271,9 @@ export function createPaymentHandlers({
         paddleEnvironment,
         paddlePrices: Object.fromEntries(paddlePriceTiers),
         ...(countryCode ? { countryCode } : {}),
-        paypalPrices: Object.fromEntries(paypalPrices),
-        paypalClientId,
+        paypalEnabled: isPayPalEnabled,
+        paypalPrices: isPayPalEnabled ? Object.fromEntries(paypalPrices) : {},
+        paypalClientId: isPayPalEnabled ? paypalClientId : null,
         paypalCurrency
       });
     },
@@ -390,6 +393,9 @@ export function createPaymentHandlers({
     },
 
     async createPayPalOrder(request, response) {
+      if (!isPayPalEnabled) {
+        throw new PaymentError(503, 'PayPal checkout is not configured.');
+      }
       const tier = typeof request.body?.tier === 'string' ? request.body.tier : '';
       const price = paypalPrices.get(tier);
       if (!price) {
@@ -435,6 +441,9 @@ export function createPaymentHandlers({
     },
 
     async capturePayPalOrder(request, response) {
+      if (!isPayPalEnabled) {
+        throw new PaymentError(503, 'PayPal checkout is not configured.');
+      }
       const orderId = request.body?.orderId;
       if (typeof orderId !== 'string' || !/^[A-Za-z0-9-]{5,64}$/.test(orderId)) {
         throw new PaymentError(400, 'Enter a valid PayPal order ID.');

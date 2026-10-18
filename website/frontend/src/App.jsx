@@ -235,10 +235,10 @@ function LandingPage() {
         <div className="page-wrap">
           <div className="section-heading">
             <div><div className="eyebrow">UP AND RUNNING</div><h2>Three steps. Then go.</h2></div>
-            <p>Pay securely using Paddle or PayPal. Payment details stay with your chosen provider.</p>
+            <p>Pay securely using Paddle or, when configured, PayPal. Payment details stay with your chosen provider.</p>
           </div>
           <div className="steps-grid">
-            <article><span>01</span><h3>Choose a pass</h3><p>Select the duration and pay securely with Paddle&apos;s hosted checkout or PayPal.</p></article>
+            <article><span>01</span><h3>Choose a pass</h3><p>Select the duration and pay securely with Paddle&apos;s hosted checkout or, when configured, PayPal.</p></article>
             <article><span>02</span><h3>Check your inbox</h3><p>We&apos;ll email your license key to the address used at checkout. Keep it somewhere private.</p></article>
             <article><span>03</span><h3>Install and activate</h3><p>Follow the product&apos;s installation instructions, enter your key in the plugin, and activate.</p></article>
           </div>
@@ -310,7 +310,9 @@ function CheckoutPage() {
             event.name === 'checkout.payment.failed'
           ) {
             console.error('Paddle checkout error:', event.name, event.code);
-            setError('Paddle checkout encountered an error. Please try again or choose PayPal.');
+            setError(paymentConfig.paypalEnabled
+              ? 'Paddle checkout encountered an error. Please try again or choose PayPal.'
+              : 'Paddle checkout encountered an error. Please try again.');
             setBusy(false);
           } else if (event.type === 'checkout.warning') {
             console.warn('Paddle checkout warning:', event.detail);
@@ -329,7 +331,7 @@ function CheckoutPage() {
   }
 
   useEffect(() => {
-    if (provider !== 'paypal' || !paymentConfig || !paypalButtonsRef.current) {
+    if (provider !== 'paypal' || !paymentConfig?.paypalEnabled || !paypalButtonsRef.current) {
       return undefined;
     }
 
@@ -395,7 +397,9 @@ function CheckoutPage() {
       <Link className="back-link" to={licenseRef ? '/account' : '/'}>← Back</Link>
       <div className="eyebrow">SECURE CHECKOUT</div>
       <h1>One last step.</h1>
-      <p className="muted">Choose a provider below. Paddle opens its secure card checkout; PayPal uses its official payment buttons.</p>
+      <p className="muted">{paymentConfig?.paypalEnabled
+        ? 'Choose a provider below. Paddle opens its secure card checkout; PayPal uses its official payment buttons.'
+        : 'Paddle opens its secure card checkout.'}</p>
       <div className="checkout-card">
         <div><span className="eyebrow">{licenseRef ? 'RENEWAL PASS' : 'YOUR PASS'}</span><h2>{selected?.days || '30 days'}</h2></div>
         <span className="checkout-placeholder">{displayPrice}</span>
@@ -404,9 +408,11 @@ function CheckoutPage() {
           <button className="button button-primary button-full" onClick={beginPaddleCheckout} disabled={busy || !paymentConfig}>
             {busy && provider === 'paddle' ? 'Opening Paddle…' : 'Pay with card (Paddle)'} <span>↗</span>
           </button>
-          <button className="button button-outline button-full" onClick={() => { setProvider('paypal'); setError(''); }} disabled={busy || !paymentConfig}>
-            Pay with PayPal <span>↗</span>
-          </button>
+          {paymentConfig?.paypalEnabled && (
+            <button className="button button-outline button-full" onClick={() => { setProvider('paypal'); setError(''); }} disabled={busy}>
+              Pay with PayPal <span>↗</span>
+            </button>
+          )}
         </div>
         {provider === 'paypal' && <div className="paypal-buttons" ref={paypalButtonsRef} aria-label="PayPal checkout buttons" />}
         {!paymentConfig && !error && <p className="form-hint">Loading payment options…</p>}

@@ -63,6 +63,48 @@ export function getPayPalPriceConfiguration(env) {
   return prices;
 }
 
+export function getPayPalConfiguration(env) {
+  const clientId = env.PAYPAL_CLIENT_ID?.trim() || '';
+  const clientSecret = env.PAYPAL_CLIENT_SECRET?.trim() || '';
+  if (Boolean(clientId) !== Boolean(clientSecret)) {
+    throw new Error('Set both PAYPAL_CLIENT_ID and PAYPAL_CLIENT_SECRET, or leave both unset to disable PayPal');
+  }
+
+  if (!clientId) {
+    return {
+      enabled: false,
+      clientId: null,
+      clientSecret: null,
+      environment: null,
+      currency: 'USD',
+      prices: new Map()
+    };
+  }
+
+  const environment = env.PAYPAL_ENV?.trim().toLowerCase();
+  if (!environment) {
+    throw new Error('Missing required environment variable PAYPAL_ENV');
+  }
+  if (!['sandbox', 'live'].includes(environment)) {
+    throw new Error('PAYPAL_ENV must be either sandbox or live');
+  }
+
+  const currency = (env.PAYPAL_CURRENCY || 'USD').trim().toUpperCase();
+  const prices = getPayPalPriceConfiguration({
+    ...env,
+    PAYPAL_CURRENCY: currency
+  });
+
+  return {
+    enabled: true,
+    clientId,
+    clientSecret,
+    environment,
+    currency,
+    prices
+  };
+}
+
 export function renewalProof(email, licenseRef, tier, secret) {
   return createHmac('sha256', secret)
     .update(`renew:${email}:${licenseRef}:${tier}`)

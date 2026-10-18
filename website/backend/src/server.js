@@ -12,8 +12,8 @@ import { fileURLToPath } from 'node:url';
 import { createEmailSender, licenseEmail, loginCodeEmail } from './email.js';
 import { openLicenseDatabase } from './database.js';
 import {
+  getPayPalConfiguration,
   getPaddlePriceConfiguration,
-  getPayPalPriceConfiguration,
   licenseReference,
   normalizeEmail,
   referencesMatch
@@ -40,9 +40,7 @@ const jwtSecret = requiredEnvironment('JWT_SECRET');
 const databasePath = requiredEnvironment('LICENSE_DB_PATH');
 const resendApiKey = requiredEnvironment('RESEND_API_KEY');
 const emailFrom = requiredEnvironment('EMAIL_FROM');
-const paypalClientId = requiredEnvironment('PAYPAL_CLIENT_ID');
-const paypalClientSecret = requiredEnvironment('PAYPAL_CLIENT_SECRET');
-const paypalEnvironment = requiredEnvironment('PAYPAL_ENV').toLowerCase();
+const paypalConfiguration = getPayPalConfiguration(process.env);
 const appUrl = (process.env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
 const port = Number(process.env.PORT || 3000);
 const trustProxy = Number(process.env.TRUST_PROXY || 0);
@@ -56,9 +54,6 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 if (!Number.isInteger(trustProxy) || trustProxy < 0) {
   throw new Error('TRUST_PROXY must be a non-negative integer');
 }
-if (!['sandbox', 'live'].includes(paypalEnvironment)) {
-  throw new Error('PAYPAL_ENV must be either sandbox or live');
-}
 if (!['sandbox', 'production'].includes(paddleEnvironment)) {
   throw new Error('PADDLE_ENV must be either sandbox or production');
 }
@@ -66,23 +61,21 @@ if (paddleEnvironment === 'sandbox' && !paddleClientToken.startsWith('test_')) {
   throw new Error('PADDLE_CLIENT_TOKEN must be a sandbox test_ token when PADDLE_ENV=sandbox');
 }
 const paddlePriceTiers = getPaddlePriceConfiguration(process.env);
-const paypalCurrency = (process.env.PAYPAL_CURRENCY || 'USD').trim().toUpperCase();
-const paypalPrices = getPayPalPriceConfiguration({
-  ...process.env,
-  PAYPAL_CURRENCY: paypalCurrency
-});
 
 const paddle = new Paddle(paddleApiKey, {
   environment: paddleEnvironment === 'sandbox' ? PaddleEnvironment.sandbox : PaddleEnvironment.production
 });
-const paypalClient = new PayPalClient({
-  environment: paypalEnvironment === 'live' ? PayPalEnvironment.Production : PayPalEnvironment.Sandbox,
-  clientCredentialsAuthCredentials: {
-    oAuthClientId: paypalClientId,
-    oAuthClientSecret: paypalClientSecret
-  }
-});
-const paypalOrders = new OrdersController(paypalClient);
+const paypalOrders = paypalConfiguration.enabled
+  ? new OrdersController(new PayPalClient({
+    environment: paypalConfiguration.environment === 'live'
+      ? PayPalEnvironment.Production
+      : PayPalEnvironment.Sandbox,
+    clientCredentialsAuthCredentials: {
+      oAuthClientId: paypalConfiguration.clientId,
+      oAuthClientSecret: paypalConfiguration.clientSecret
+    }
+  }))
+  : null;
 const db = openLicenseDatabase(resolve(websiteRoot, databasePath));
 const sendEmail = createEmailSender(resendApiKey, emailFrom);
 const paymentHandlers = createPaymentHandlers({
@@ -94,10 +87,11 @@ const paymentHandlers = createPaymentHandlers({
   paddleClientToken,
   paddleEnvironment,
   paddlePriceTiers,
+  paypalEnabled: paypalConfiguration.enabled,
   paypalOrders,
-  paypalPrices,
-  paypalClientId,
-  paypalCurrency,
+  paypalPrices: paypalConfiguration.prices,
+  paypalClientId: paypalConfiguration.clientId,
+  paypalCurrency: paypalConfiguration.currency,
   appUrl
 });
 const limiter = new InMemoryRateLimiter();

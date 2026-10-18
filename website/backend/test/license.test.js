@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addDays, generateLicenseKey, getPaddlePriceConfiguration, getPayPalPriceConfiguration, isValidRenewalProof, licenseReference, normalizeEmail, referencesMatch, renewalProof, TIERS } from '../src/license.js';
+import { addDays, generateLicenseKey, getPaddlePriceConfiguration, getPayPalConfiguration, getPayPalPriceConfiguration, isValidRenewalProof, licenseReference, normalizeEmail, referencesMatch, renewalProof, TIERS } from '../src/license.js';
 import { InMemoryRateLimiter } from '../src/rate-limit.js';
 
 test('license keys use four groups of five uppercase letters and digits', () => {
@@ -54,6 +54,43 @@ test('PayPal price configuration validates fixed amounts and currency', () => {
     PAYPAL_PRICE_9M: '350',
     PAYPAL_PRICE_12M: '450'
   }), /three-letter/);
+});
+
+test('PayPal can be omitted for Paddle-only startup but requires complete configuration when enabled', () => {
+  const disabled = getPayPalConfiguration({});
+  assert.equal(disabled.enabled, false);
+  assert.equal(disabled.clientId, null);
+  assert.equal(disabled.clientSecret, null);
+  assert.equal(disabled.environment, null);
+  assert.deepEqual(Object.fromEntries(disabled.prices), {});
+
+  assert.throws(() => getPayPalConfiguration({
+    PAYPAL_CLIENT_ID: 'client-id'
+  }), /Set both PAYPAL_CLIENT_ID and PAYPAL_CLIENT_SECRET/);
+  assert.throws(() => getPayPalConfiguration({
+    PAYPAL_CLIENT_SECRET: 'client-secret'
+  }), /Set both PAYPAL_CLIENT_ID and PAYPAL_CLIENT_SECRET/);
+
+  const enabled = getPayPalConfiguration({
+    PAYPAL_CLIENT_ID: ' client-id ',
+    PAYPAL_CLIENT_SECRET: ' client-secret ',
+    PAYPAL_ENV: 'SANDBOX',
+    PAYPAL_CURRENCY: 'eur',
+    PAYPAL_PRICE_1M: '50',
+    PAYPAL_PRICE_6M: '250',
+    PAYPAL_PRICE_9M: '350',
+    PAYPAL_PRICE_12M: '450'
+  });
+  assert.equal(enabled.enabled, true);
+  assert.equal(enabled.clientId, 'client-id');
+  assert.equal(enabled.clientSecret, 'client-secret');
+  assert.equal(enabled.environment, 'sandbox');
+  assert.equal(enabled.currency, 'EUR');
+  assert.deepEqual(enabled.prices.get('1m'), { amount: '50.00', currency: 'EUR' });
+  assert.throws(() => getPayPalConfiguration({
+    PAYPAL_CLIENT_ID: 'client-id',
+    PAYPAL_CLIENT_SECRET: 'client-secret'
+  }), /PAYPAL_ENV/);
 });
 
 test('license references are stable and do not compare equal for a different key', () => {

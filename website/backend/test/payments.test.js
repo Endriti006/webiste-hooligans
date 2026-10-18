@@ -25,7 +25,12 @@ const paypalPrices = getPayPalPriceConfiguration({
   PAYPAL_CURRENCY: 'EUR'
 });
 
-async function paymentFixture(context, { paddleEvent, paypalOrder, sendEmail } = {}) {
+async function paymentFixture(context, {
+  paddleEvent,
+  paypalOrder,
+  sendEmail,
+  paypalEnabled = true
+} = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'hooligans-payments-'));
   const filename = join(directory, 'licenses.db');
   const pythonDb = new Database(filename);
@@ -93,9 +98,10 @@ async function paymentFixture(context, { paddleEvent, paypalOrder, sendEmail } =
     paddleClientToken: 'test_client_token',
     paddleEnvironment: 'sandbox',
     paddlePriceTiers,
-    paypalOrders: orders,
-    paypalPrices,
-    paypalClientId: 'paypal-client-id',
+    paypalEnabled,
+    paypalOrders: paypalEnabled ? orders : null,
+    paypalPrices: paypalEnabled ? paypalPrices : new Map(),
+    paypalClientId: paypalEnabled ? 'paypal-client-id' : '',
     paypalCurrency: 'USD',
     appUrl: 'http://localhost:5173'
   });
@@ -160,6 +166,41 @@ test('Paddle payment config includes only a valid server-detected country code',
     headers: { 'x-vercel-ip-country': 'OTHERS' }
   });
   assert.equal(Object.hasOwn(await unknownCountry.json(), 'countryCode'), false);
+});
+
+test('Paddle remains available while unconfigured PayPal checkout is disabled', async (context) => {
+  const fixture = await paymentFixture(context, { paypalEnabled: false });
+
+  const configResponse = await fixture.request('/api/payment-config');
+  const config = await configResponse.json();
+  assert.equal(configResponse.status, 200);
+  assert.equal(config.paddleClientToken, 'test_client_token');
+  assert.deepEqual(config.paddlePrices, Object.fromEntries(paddlePriceTiers));
+  assert.equal(config.paypalEnabled, false);
+  assert.equal(config.paypalClientId, null);
+  assert.deepEqual(config.paypalPrices, {});
+
+  const paddleCheckout = await fixture.request('/api/checkout/paddle', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ tier: '1m' })
+  });
+  assert.equal(paddleCheckout.status, 200);
+  assert.equal((await paddleCheckout.json()).priceId, 'pri_01m561f841xt3cr8gey0804ycm');
+
+  const paypalOrder = await fixture.request('/api/paypal/create-order', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ tier: '1m' })
+  });
+  assert.equal(paypalOrder.status, 503);
+
+  const paypalCapture = await fixture.request('/api/paypal/capture-order', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ orderId: 'ORDER-12345' })
+  });
+  assert.equal(paypalCapture.status, 503);
 });
 
 function paddleEvent({

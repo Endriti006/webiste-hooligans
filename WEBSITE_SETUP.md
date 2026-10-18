@@ -32,7 +32,7 @@ rows remain intact, while the old provider-specific event history is not kept.
 - Node.js 20.19+ (or 22.12+; required by the frontend build tooling)
 - The existing Python license server and its initialized `licenses.db`
 - A Paddle account with four one-time prices and a notification destination
-- A PayPal Business account with REST API credentials
+- Optional: a PayPal Business account with REST API credentials
 - A Resend account and verified sender address
 
 Copy `website/.env.example` to `website/.env` and set:
@@ -48,11 +48,11 @@ Copy `website/.env.example` to `website/.env` and set:
 | `PADDLE_CLIENT_TOKEN` | Public Paddle.js client-side token, returned by the payment-config endpoint |
 | `PADDLE_ENV` | `sandbox` for testing or `production` for live Paddle |
 | `PADDLE_PRICE_1M`, `PADDLE_PRICE_6M`, `PADDLE_PRICE_9M`, `PADDLE_PRICE_12M` | Distinct Paddle price IDs mapped to 30, 180, 270, and 365 license days |
-| `PAYPAL_CLIENT_ID` | PayPal REST application client ID; it is exposed to the browser only for the official Buttons SDK |
-| `PAYPAL_CLIENT_SECRET` | PayPal REST application secret |
-| `PAYPAL_ENV` | Required: `sandbox` or `live` |
-| `PAYPAL_CURRENCY` | Three-letter currency code for all PayPal prices (defaults to `USD`) |
-| `PAYPAL_PRICE_1M`, `PAYPAL_PRICE_6M`, `PAYPAL_PRICE_9M`, `PAYPAL_PRICE_12M` | Positive one-time PayPal prices in EUR, matching the Paddle tiers (50, 250, 350, 450) |
+| `PAYPAL_CLIENT_ID` | Optional PayPal REST application client ID; required together with the secret to enable PayPal |
+| `PAYPAL_CLIENT_SECRET` | Optional PayPal REST application secret; required together with the client ID to enable PayPal |
+| `PAYPAL_ENV` | Required when PayPal is enabled: `sandbox` or `live` |
+| `PAYPAL_CURRENCY` | PayPal currency when enabled (three-letter code; defaults to `USD`) |
+| `PAYPAL_PRICE_1M`, `PAYPAL_PRICE_6M`, `PAYPAL_PRICE_9M`, `PAYPAL_PRICE_12M` | Required when PayPal is enabled: positive one-time amounts matching the Paddle tiers |
 | `RESEND_API_KEY` | Resend API key used to send license keys and sign-in codes |
 | `EMAIL_FROM` | Verified sender, for example `HooligansBot <licenses@example.com>` |
 | `JWT_SECRET` | At least 32 random characters; keep it private and identical across Node instances |
@@ -64,6 +64,12 @@ as 30, 180, 270, and 365 days. PayPal prices are configured as amounts in
 order and verifies its completed capture and exact amount/currency before
 issuing a key. Keep amounts and EUR currency synchronized between Paddle and
 PayPal.
+
+PayPal is optional. Leave both `PAYPAL_CLIENT_ID` and
+`PAYPAL_CLIENT_SECRET` unset to run with Paddle only; if either credential is
+set, both credentials plus the PayPal environment and all four PayPal amounts
+must be configured. PayPal checkout is hidden in the website and its API
+routes return unavailable while disabled.
 
 For local sandbox checkout, create a **client-side token** under Paddle
 Sandbox > My account > Settings > Authentication > Client-side tokens, then set
@@ -125,8 +131,9 @@ failed email delivery can be retried.
    `LICENSE_DB_PATH` and `PRIVATE_KEY_XML` in this terminal session first;
    Python does not load `website/.env` automatically.
 2. In `website`, copy `.env.example` to `.env`, set `LICENSE_DB_PATH` to the
-   same database file, and fill in Paddle sandbox credentials/price IDs,
-   PayPal sandbox credentials/prices, and Resend credentials.
+   same database file, and fill in Paddle sandbox credentials/price IDs and
+   Resend credentials. Add PayPal sandbox credentials/prices only if enabling
+   PayPal; leave both PayPal credentials empty to run Paddle-only.
 3. From the `website` directory run `npm install`, then `npm run dev`.
    Vite serves the frontend at `http://localhost:5173` and proxies `/api`
    requests to Express on port `3000`.
