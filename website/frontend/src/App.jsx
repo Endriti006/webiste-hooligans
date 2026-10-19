@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import { getPaddlePricePreviews, openPaddleCheckout } from './paddle.js';
+import { normalizePaddlePaymentConfig } from './payment-config.js';
 
 const plans = [
   { id: '1m', days: '1 Month', detail: 'One month of full access' },
@@ -131,7 +132,7 @@ function LandingPage() {
     let active = true;
     setPricePreviews({});
     setPricePreviewError('');
-    getPaddlePricePreviews(paymentConfig)
+    getPaddlePricePreviews(normalizePaddlePaymentConfig(paymentConfig))
       .then((previews) => { if (active) setPricePreviews(previews); })
       .catch((error) => { if (active) setPricePreviewError(error.message); });
     return () => { active = false; };

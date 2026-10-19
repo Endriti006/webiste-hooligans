@@ -36,18 +36,26 @@ test('Paddle checkout initializes once and opens each configured one-time price 
     const { getPaddlePricePreviews, openPaddleCheckout } = await import(
       `../../frontend/src/paddle.js?test=${Date.now()}`
     );
+    const { normalizePaddlePaymentConfig } = await import(
+      `../../frontend/src/payment-config.js?test=${Date.now()}`
+    );
     const prices = [
       ['1m', 'pri_01m561f841xt3cr8gey0804ycm'],
       ['6m', 'pri_01m561h1d7b1nh80zqd3wtpzpt'],
       ['9m', 'pri_01m561hns8f0e0753pap8mh55q'],
       ['12m', 'pri_01m561j9anw2bvdhc71vdfpp94']
     ];
-    const config = {
-      token: 'test_sandbox_token',
-      environment: 'sandbox',
+    const paymentConfig = {
+      paddleClientToken: 'test_sandbox_token',
+      paddleEnvironment: 'sandbox',
       countryCode: 'US',
       paddlePrices: Object.fromEntries(prices.map(([tier, priceId]) => [priceId, tier]))
     };
+    const config = normalizePaddlePaymentConfig(paymentConfig);
+    assert.equal(config.token, paymentConfig.paddleClientToken);
+    assert.equal(config.environment, paymentConfig.paddleEnvironment);
+    assert.equal(config.countryCode, paymentConfig.countryCode);
+    assert.deepEqual(config.paddlePrices, paymentConfig.paddlePrices);
     const previews = await getPaddlePricePreviews(config);
     await getPaddlePricePreviews({ ...config, countryCode: undefined });
 

@@ -42,7 +42,7 @@ Copy `website/.env.example` to `website/.env` and set:
 | `PORT` | Express listen port (default `3000`) |
 | `APP_URL` | Public frontend base URL used for Paddle and PayPal return links |
 | `TRUST_PROXY` | Number of trusted reverse proxies; leave `0` for local development and set appropriately behind a proxy |
-| `LICENSE_DB_PATH` | Absolute path to the exact `licenses.db` used by `website/app.py` |
+| `LICENSE_DB_PATH` | Path to the exact database used by `website/app.py`; relative paths resolve from `website/` |
 | `PADDLE_API_KEY` | Paddle API key used by the official server SDK |
 | `PADDLE_WEBHOOK_SECRET` | Notification destination secret used by SDK signature verification |
 | `PADDLE_CLIENT_TOKEN` | Public Paddle.js client-side token, returned by the payment-config endpoint |
@@ -125,23 +125,62 @@ failed email delivery can be retried.
 
 ## Run locally
 
-1. In one terminal, from `website`, run the Python/FastAPI service with
-   `uvicorn app:app --host 127.0.0.1 --port 8443`. Its startup initializes
-   `licenses.db`; keep it running so the Express proxy can reach it. Set
-   `LICENSE_DB_PATH` and `PRIVATE_KEY_XML` in this terminal session first;
-   Python does not load `website/.env` automatically.
-2. In `website`, copy `.env.example` to `.env`, set `LICENSE_DB_PATH` to the
-   same database file, and fill in Paddle sandbox credentials/price IDs and
-   Resend credentials. Add PayPal sandbox credentials/prices only if enabling
-   PayPal; leave both PayPal credentials empty to run Paddle-only.
-3. From the `website` directory run `npm install`, then `npm run dev`.
-   Vite serves the frontend at `http://localhost:5173` and proxies `/api`
-   requests to Express on port `3000`.
-4. For Paddle webhook testing, configure the sandbox notification destination
+1. For an isolated fresh local database, set `LICENSE_DB_PATH=licenses-dev.db`
+   in `website/.env`. This relative path resolves to `website/licenses-dev.db`
+   for Python, Node, and the admin CLI. Both services load the same
+   `website/.env`; process environment values override it. Railway must keep
+   using its separately configured `/data/licenses.db`.
+2. From PowerShell in `website`, first confirm the dedicated development file
+   does not already exist, then install Python dependencies and initialize the
+   schema without starting the web server:
+
+   ```powershell
+   Set-Location "C:\path\to\webiste-hooligans\website"
+   Remove-Item Env:LICENSE_DB_PATH -ErrorAction SilentlyContinue
+   if (Test-Path -LiteralPath ".\licenses-dev.db") {
+       throw "Refusing to initialize over an existing licenses-dev.db."
+   }
+   python -m pip install -r requirements.txt
+   python -c "import app; print('Initialized database:', app.DB_PATH)"
+   ```
+
+   Importing `app` calls `init_db()`: SQLite creates the selected local file
+   and the Python service creates its `licenses` and `request_log` tables.
+   This is an intentionally fresh development database with no customer
+   records; it neither copies nor modifies Railway data. Node then validates
+   the Python schema and applies its website-specific migrations. If the
+   target file already exists, do not initialize it blindly; preserve it and
+   confirm its contents first.
+3. In PowerShell Terminal 1, still from `website`, expose the private signing
+   key only if you will test license activation/check signing, then start the
+   existing license service:
+
+   ```powershell
+   Set-Location "C:\path\to\webiste-hooligans\website"
+   Remove-Item Env:LICENSE_DB_PATH -ErrorAction SilentlyContinue
+   $env:PRIVATE_KEY_XML = Get-Content "$HOME\hooligans-license-keys\private.xml" -Raw
+   python -m uvicorn app:app --host 127.0.0.1 --port 8443
+   ```
+
+   A signing key is not needed just to initialize the database or run the
+   website. For activation/check responses, the private key must match the
+   public key embedded in the client. The Python app loads `website/.env`,
+   so it uses the same `LICENSE_DB_PATH` as Node. Keep this terminal running.
+4. In PowerShell Terminal 2, from `website`, run:
+
+   ```powershell
+   Set-Location "C:\path\to\webiste-hooligans\website"
+   Remove-Item Env:LICENSE_DB_PATH -ErrorAction SilentlyContinue
+   npm run dev
+   ```
+
+   This starts the Node backend and Vite frontend. Vite serves
+   `http://localhost:5173` and proxies `/api` requests to Express on port 3000.
+5. For Paddle webhook testing, configure the sandbox notification destination
    to reach `http://localhost:3000/api/paddle-webhook`, using the Paddle
    destination secret as `PADDLE_WEBHOOK_SECRET`. For local payment testing,
    use Paddle sandbox prices and PayPal sandbox buyer/business accounts.
-5. To make a production frontend bundle, run `npm run build`. Start the Node
+6. To make a production frontend bundle, run `npm run build`. Start the Node
    backend with `npm start`; it serves the built frontend when
    `frontend/dist` exists. Keep the Python service and Node process pointed at
    the same persistent database file. For Railway, deploy both processes as

@@ -17,8 +17,19 @@ import sqlite3
 import string
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-DB_PATH = os.environ.get("LICENSE_DB_PATH", "licenses.db")
+from dotenv import load_dotenv
+
+WEBSITE_ROOT = Path(__file__).resolve().parent
+load_dotenv(WEBSITE_ROOT / ".env")
+
+configured_db_path = Path(os.environ.get("LICENSE_DB_PATH", "licenses.db")).expanduser()
+DB_PATH = str(
+    configured_db_path
+    if configured_db_path.is_absolute()
+    else WEBSITE_ROOT / configured_db_path
+)
 ALLOWED_DAYS = {30, 180, 270, 365}
 
 

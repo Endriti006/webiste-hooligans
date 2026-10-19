@@ -22,7 +22,9 @@ import sqlite3
 import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
@@ -34,7 +36,15 @@ try:
 except ImportError:
     HAVE_PYCRYPTODOME = False
 
-DB_PATH = os.environ.get("LICENSE_DB_PATH", "licenses.db")
+WEBSITE_ROOT = Path(__file__).resolve().parent
+load_dotenv(WEBSITE_ROOT / ".env")
+
+configured_db_path = Path(os.environ.get("LICENSE_DB_PATH", "licenses.db")).expanduser()
+DB_PATH = str(
+    configured_db_path
+    if configured_db_path.is_absolute()
+    else WEBSITE_ROOT / configured_db_path
+)
 PRIVATE_KEY_XML = os.environ.get("PRIVATE_KEY_XML", "")
 RATE_LIMIT_PER_MIN = 10
 
