@@ -38,10 +38,16 @@ License durations: `--days 30`, `--days 180`, `--days 270`, or `--days 365`.
 These correspond to the one-month, six-month, nine-month, and one-year passes.
 
 ## Managing licenses
-- `python admin.py list` - see every key, its status, hwid, expiry.
+- `python admin.py list` - see every key, its status, hwid, expiry, and blocked activation details. A key marked `suspicious` remains active for its original PC; review it before deciding whether to revoke it.
 - `python admin.py revoke KEY` - cut off access immediately (refund, chargeback, abuse).
 - `python admin.py reset-hwid KEY` - let a customer move the key to a new PC.
 - `python admin.py extend KEY --days 30` - add time to an existing key (renewal).
+
+An activation attempt from another PC is refused and recorded. After more than five
+refusals from at least three different hardware IDs, the license is marked `suspicious`
+for admin review, but continues working on its original PC. Ten unknown-key attempts
+from one IP within 15 minutes trigger a 15-minute lockout; the API keeps unknown-key
+responses generic.
 
 ## Backups
 `licenses.db` is a single SQLite file. Back it up regularly (it is the only record of who

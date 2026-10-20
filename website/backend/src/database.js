@@ -44,6 +44,15 @@ export function openLicenseDatabase(databasePath) {
       if (!columns.has('provider_event_id')) {
         db.exec('ALTER TABLE licenses ADD COLUMN provider_event_id TEXT');
       }
+      if (!columns.has('blocked_attempts')) {
+        db.exec('ALTER TABLE licenses ADD COLUMN blocked_attempts INTEGER NOT NULL DEFAULT 0');
+      }
+      if (!columns.has('last_blocked_hwid')) {
+        db.exec('ALTER TABLE licenses ADD COLUMN last_blocked_hwid TEXT');
+      }
+      if (!columns.has('last_blocked_at')) {
+        db.exec('ALTER TABLE licenses ADD COLUMN last_blocked_at TEXT');
+      }
 
       db.exec(`
         CREATE TABLE IF NOT EXISTS login_codes (

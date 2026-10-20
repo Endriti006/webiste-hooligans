@@ -47,6 +47,9 @@ DB_PATH = str(
 )
 PRIVATE_KEY_XML = os.environ.get("PRIVATE_KEY_XML", "")
 RATE_LIMIT_PER_MIN = 10
+UNKNOWN_KEY_ATTEMPT_LIMIT = 10
+UNKNOWN_KEY_ATTEMPT_WINDOW_SECONDS = 15 * 60
+IP_LOCKOUT_SECONDS = 15 * 60
 
 app = FastAPI(title="HooligansBot License Server")
 
@@ -64,21 +67,41 @@ def init_db():
             CREATE TABLE IF NOT EXISTS licenses (
                 key TEXT PRIMARY KEY,
                 hwid TEXT,
-                status TEXT NOT NULL DEFAULT 'active',   -- active | revoked
+                status TEXT NOT NULL DEFAULT 'active',   -- active | suspicious | revoked
                 expires_at TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 activated_at TEXT,
                 last_seen_at TEXT,
                 activation_count INTEGER NOT NULL DEFAULT 0,
-                note TEXT
+                note TEXT,
+                email TEXT,
+                payment_provider TEXT,
+                provider_event_id TEXT,
+                blocked_attempts INTEGER NOT NULL DEFAULT 0,
+                last_blocked_hwid TEXT,
+                last_blocked_at TEXT
             )
         """)
+        license_columns = {row["name"] for row in conn.execute("PRAGMA table_info(licenses)")}
+        migrations = (
+            ("email", "TEXT"),
+            ("payment_provider", "TEXT"),
+            ("provider_event_id", "TEXT"),
+            ("blocked_attempts", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_blocked_hwid", "TEXT"),
+            ("last_blocked_at", "TEXT"),
+        )
+        for column, definition in migrations:
+            if column not in license_columns:
+                conn.execute(f"ALTER TABLE licenses ADD COLUMN {column} {definition}")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS request_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 ts TEXT NOT NULL, ip TEXT, key TEXT, hwid TEXT, result TEXT
             )
         """)
+        conn.execute("CREATE INDEX IF NOT EXISTS request_log_key_result_hwid "
+                     "ON request_log(key, result, hwid)")
         conn.commit()
 
 
@@ -87,15 +110,33 @@ init_db()
 
 # --------------------------------------------------------------- rate limit --
 _recent_requests: dict[str, list[float]] = {}
+_unknown_key_attempts: dict[str, list[float]] = {}
+_ip_lockouts: dict[str, float] = {}
 
 
 def check_rate_limit(ip: str):
     now = time.time()
+    locked_until = _ip_lockouts.get(ip, 0)
+    if locked_until > now:
+        raise HTTPException(status_code=429, detail="invalid")
+    if locked_until:
+        _ip_lockouts.pop(ip, None)
+
     window = _recent_requests.setdefault(ip, [])
     window[:] = [t for t in window if now - t < 60]
     if len(window) >= RATE_LIMIT_PER_MIN:
         raise HTTPException(status_code=429, detail="too many requests")
     window.append(now)
+
+
+def record_unknown_key_attempt(ip: str):
+    now = time.time()
+    attempts = _unknown_key_attempts.setdefault(ip, [])
+    attempts[:] = [t for t in attempts if now - t < UNKNOWN_KEY_ATTEMPT_WINDOW_SECONDS]
+    attempts.append(now)
+    if len(attempts) >= UNKNOWN_KEY_ATTEMPT_LIMIT:
+        _ip_lockouts[ip] = now + IP_LOCKOUT_SECONDS
+        attempts.clear()
 
 
 def log_request(ip: str, key: str, hwid: str, result: str):
@@ -158,7 +199,10 @@ def check(req: ActivateRequest, request: Request):
 
 
 def _validate(req: ActivateRequest, request: Request, allow_first_activation: bool):
-    ip = request.client.host if request.client else "unknown"
+    ip = (
+        request.headers.get("x-license-client-ip")
+        or (request.client.host if request.client else "unknown")
+    )
     check_rate_limit(ip)
 
     key = req.key.strip()
@@ -168,6 +212,7 @@ def _validate(req: ActivateRequest, request: Request, allow_first_activation: bo
     with closing(db()) as conn:
         row = conn.execute("SELECT * FROM licenses WHERE key = ?", (key,)).fetchone()
         if row is None:
+            record_unknown_key_attempt(ip)
             log_request(ip, key, hwid, "invalid")
             raise HTTPException(status_code=403, detail="invalid")
 
@@ -192,7 +237,31 @@ def _validate(req: ActivateRequest, request: Request, allow_first_activation: bo
             )
             conn.commit()
         elif row["hwid"] != hwid:
-            log_request(ip, key, hwid, "hwid_mismatch")
+            blocked_at = now.isoformat()
+            conn.execute(
+                "UPDATE licenses SET blocked_attempts=blocked_attempts+1, "
+                "last_blocked_hwid=?, last_blocked_at=? WHERE key=?",
+                (hwid, blocked_at, key),
+            )
+            conn.execute(
+                "INSERT INTO request_log (ts, ip, key, hwid, result) VALUES (?,?,?,?,?)",
+                (blocked_at, ip, key, hwid, "hwid_mismatch"),
+            )
+            blocked_attempts = conn.execute(
+                "SELECT blocked_attempts FROM licenses WHERE key=?", (key,)
+            ).fetchone()["blocked_attempts"]
+            distinct_hwid_count = conn.execute(
+                "SELECT COUNT(DISTINCT hwid) FROM request_log "
+                "WHERE key=? AND result='hwid_mismatch'",
+                (key,),
+            ).fetchone()[0]
+            if blocked_attempts > 5 and distinct_hwid_count >= 3:
+                conn.execute(
+                    "UPDATE licenses SET status='suspicious' "
+                    "WHERE key=? AND status='active'",
+                    (key,),
+                )
+            conn.commit()
             raise HTTPException(status_code=403, detail="license in use on another computer")
         else:
             conn.execute("UPDATE licenses SET last_seen_at=? WHERE key=?", (now.isoformat(), key))

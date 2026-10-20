@@ -20,6 +20,7 @@ import {
 } from './license.js';
 import { checkLimits, InMemoryRateLimiter } from './rate-limit.js';
 import { createPaymentHandlers, PaymentError } from './payments.js';
+import { createLicenseProxyHeaders } from './license-proxy.js';
 
 const websiteRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 loadEnvironment({ path: resolve(websiteRoot, '.env') });
@@ -178,10 +179,7 @@ function proxyLicenseRequest(request, response) {
     port: 8443,
     method: request.method,
     path: request.originalUrl,
-    headers: {
-      ...request.headers,
-      host: '127.0.0.1:8443'
-    }
+    headers: createLicenseProxyHeaders(request)
   });
 
   upstream.on('response', (upstreamResponse) => {

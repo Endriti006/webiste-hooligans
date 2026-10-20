@@ -20,6 +20,8 @@ function createPythonLicenseDatabase(filename) {
       activation_count INTEGER NOT NULL DEFAULT 0,
       note TEXT
     );
+    INSERT INTO licenses ("key", hwid, status, expires_at, created_at, note)
+    VALUES ('ABCDE-FGHIJ-KLMNO-PQRST', 'PC-A', 'active', '2026-12-31T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 'legacy customer');
     CREATE TABLE processed_events (
       event_id TEXT PRIMARY KEY,
       checkout_session_id TEXT NOT NULL,
@@ -39,19 +41,35 @@ test('database migration adds payment metadata once without replacing the shared
   const firstOpen = openLicenseDatabase(filename);
   assert.deepEqual(
     firstOpen.pragma('table_info(licenses)').map((column) => column.name),
-    ['key', 'hwid', 'status', 'expires_at', 'created_at', 'activated_at', 'last_seen_at', 'activation_count', 'note', 'email', 'payment_provider', 'provider_event_id']
+    [
+      'key', 'hwid', 'status', 'expires_at', 'created_at', 'activated_at',
+      'last_seen_at', 'activation_count', 'note', 'email', 'payment_provider',
+      'provider_event_id', 'blocked_attempts', 'last_blocked_hwid', 'last_blocked_at'
+    ]
   );
+  const licenseColumns = Object.fromEntries(
+    firstOpen.pragma('table_info(licenses)').map((column) => [column.name, column])
+  );
+  for (const name of ['email', 'payment_provider', 'provider_event_id', 'last_blocked_hwid', 'last_blocked_at']) {
+    assert.equal(licenseColumns[name].type, 'TEXT');
+    assert.equal(licenseColumns[name].notnull, 0);
+  }
+  assert.equal(licenseColumns.blocked_attempts.type, 'INTEGER');
+  assert.equal(licenseColumns.blocked_attempts.notnull, 1);
+  assert.equal(licenseColumns.blocked_attempts.dflt_value, '0');
   firstOpen.prepare(`
     INSERT INTO licenses ("key", status, expires_at, created_at, email)
     VALUES (?, ?, ?, ?, ?)
-  `).run('ABCDE-FGHIJ-KLMNO-PQRST', 'active', '2026-12-31T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 'owner@example.com');
+  `).run('FGHIJ-KLMNO-PQRSTU-VWXYZ', 'active', '2026-12-31T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 'owner@example.com');
   firstOpen.close();
 
   const secondOpen = openLicenseDatabase(filename);
   assert.equal(secondOpen.pragma('table_info(licenses)').filter((column) => column.name === 'email').length, 1);
   assert.equal(secondOpen.pragma('table_info(licenses)').filter((column) => column.name === 'payment_provider').length, 1);
   assert.equal(secondOpen.pragma('table_info(licenses)').filter((column) => column.name === 'provider_event_id').length, 1);
-  assert.equal(secondOpen.prepare('SELECT email FROM licenses WHERE "key" = ?').get('ABCDE-FGHIJ-KLMNO-PQRST').email, 'owner@example.com');
+  const legacyLicense = secondOpen.prepare('SELECT hwid, status, note, blocked_attempts FROM licenses WHERE "key" = ?').get('ABCDE-FGHIJ-KLMNO-PQRST');
+  assert.deepEqual(legacyLicense, { hwid: 'PC-A', status: 'active', note: 'legacy customer', blocked_attempts: 0 });
+  assert.equal(secondOpen.prepare('SELECT email FROM licenses WHERE "key" = ?').get('FGHIJ-KLMNO-PQRSTU-VWXYZ').email, 'owner@example.com');
   assert.equal(secondOpen.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'processed_events'").get(), undefined);
   assert.equal(secondOpen.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'processed_payments'").get().name, 'processed_payments');
   assert.equal(

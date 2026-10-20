@@ -45,9 +45,23 @@ def init_db():
             CREATE TABLE IF NOT EXISTS licenses (
                 key TEXT PRIMARY KEY, hwid TEXT, status TEXT NOT NULL DEFAULT 'active',
                 expires_at TEXT NOT NULL, created_at TEXT NOT NULL, activated_at TEXT,
-                last_seen_at TEXT, activation_count INTEGER NOT NULL DEFAULT 0, note TEXT
+                last_seen_at TEXT, activation_count INTEGER NOT NULL DEFAULT 0, note TEXT,
+                email TEXT, payment_provider TEXT, provider_event_id TEXT,
+                blocked_attempts INTEGER NOT NULL DEFAULT 0,
+                last_blocked_hwid TEXT, last_blocked_at TEXT
             )
         """)
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(licenses)")}
+        for column, definition in (
+            ("email", "TEXT"),
+            ("payment_provider", "TEXT"),
+            ("provider_event_id", "TEXT"),
+            ("blocked_attempts", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_blocked_hwid", "TEXT"),
+            ("last_blocked_at", "TEXT"),
+        ):
+            if column not in columns:
+                conn.execute(f"ALTER TABLE licenses ADD COLUMN {column} {definition}")
         conn.commit()
 
 
@@ -77,8 +91,12 @@ def list_keys():
     with closing(db()) as conn:
         rows = conn.execute("SELECT * FROM licenses ORDER BY created_at DESC").fetchall()
     for r in rows:
-        print(f"{r['key']}  status={r['status']:8s}  expires={r['expires_at'][:10]}  "
+        print(f"{r['key']}  status={r['status']:10s}  expires={r['expires_at'][:10]}  "
               f"hwid={r['hwid'] or '-':16s}  note={r['note'] or ''}")
+        if r["blocked_attempts"]:
+            print(f"  blocked_attempts={r['blocked_attempts']}  "
+                  f"last_blocked_hwid={r['last_blocked_hwid'] or '-'}  "
+                  f"last_blocked_at={r['last_blocked_at'] or '-'}")
 
 
 def set_status(key: str, status: str):
