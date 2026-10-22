@@ -10,12 +10,19 @@ function escapeHtml(value) {
   })[character]);
 }
 
-export function createEmailSender(apiKey, from) {
-  const resend = new Resend(apiKey);
+export function createEmailSender(apiKey = process.env.RESEND_API_KEY, from = process.env.EMAIL_FROM) {
+  let resend;
 
   return async function sendEmail({ to, subject, text, html }) {
+    const configuredApiKey = apiKey?.trim();
+    const configuredFrom = from?.trim();
+    if (!configuredApiKey || !configuredFrom) {
+      throw new Error('Email delivery is not configured. Set RESEND_API_KEY and EMAIL_FROM.');
+    }
+
+    resend ||= new Resend(configuredApiKey);
     const { data, error } = await resend.emails.send({
-      from,
+      from: configuredFrom,
       to,
       subject,
       text,

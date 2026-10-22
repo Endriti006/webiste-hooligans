@@ -4,10 +4,17 @@ import { getPaddlePricePreviews, openPaddleCheckout } from './paddle.js';
 import { normalizePaddlePaymentConfig } from './payment-config.js';
 
 const plans = [
-  { id: '1m', days: '1 Month', detail: 'One month of full access' },
-  { id: '6m', days: '6 Months', detail: 'Six months of full access' },
-  { id: '9m', days: '9 Months', detail: 'Nine months of full access' },
-  { id: '12m', days: '1 Year', detail: 'Best for long-term use' }
+  { id: '1m', days: '1 Month', price: '€50', detail: 'One month of full access' },
+  { id: '6m', days: '6 Months', price: '€250', detail: 'Six months of full access' },
+  { id: '9m', days: '9 Months', price: '€350', detail: 'Nine months of full access' },
+  { id: '12m', days: '1 Year', price: '€450', detail: 'Best for long-term use' }
+];
+
+const bundleFeatures = [
+  'HooligansBot focus modes (F2–F5), smart bus recovery, curb climbing, and global anti-stuck watchdog',
+  'SkinPreview in-game skin and class preview UI (F6)',
+  'One-click Windows installer for BepInEx, both plugins, and the standalone License Activator',
+  'Self-service HWID reset from your account, once every 24 hours'
 ];
 
 function formatPrice(price) {
@@ -90,7 +97,12 @@ function Footer() {
         <span>HooligansBot</span>
       </Link>
       <p>Independent third-party software. Use responsibly and at your own risk.</p>
-      <Link to="/faq">Policies &amp; FAQ</Link>
+      <nav className="footer-links" aria-label="Legal and help">
+        <Link to="/terms">Terms</Link>
+        <Link to="/privacy">Privacy</Link>
+        <Link to="/refund">Refunds</Link>
+        <Link to="/faq">FAQ</Link>
+      </nav>
     </footer>
   );
 }
@@ -129,6 +141,10 @@ function LandingPage() {
 
   useEffect(() => {
     if (!paymentConfig) return undefined;
+    if (!paymentConfig.paddleEnabled) {
+      setPricePreviews(Object.fromEntries(plans.map((plan) => [plan.id, plan.price])));
+      return undefined;
+    }
     let active = true;
     setPricePreviews({});
     setPricePreviewError('');
@@ -141,6 +157,14 @@ function LandingPage() {
   useEffect(() => () => checkoutListenerRef.current?.(), []);
 
   async function buyPlan(tier) {
+    if (!paymentConfig?.paddleEnabled) {
+      if (paymentConfig?.paypalEnabled) {
+        navigate(`/checkout?tier=${tier}`);
+      } else {
+        setCheckoutError('Checkout is not available right now. Please check back soon.');
+      }
+      return;
+    }
     setBusyTier(tier);
     setCheckoutMessage('');
     setCheckoutError('');
@@ -156,8 +180,13 @@ function LandingPage() {
         },
         checkout,
         (event) => {
-          if (event.name === 'checkout.completed') {
-            navigate('/success?provider=paddle');
+        if (event.name === 'checkout.completed') {
+          const transactionId = event.data?.transaction_id
+            || event.data?.transactionId
+            || event.data?.id;
+          navigate(transactionId
+            ? `/success?provider=paddle&transactionId=${encodeURIComponent(transactionId)}`
+            : '/success?provider=paddle');
           } else if (event.name === 'checkout.closed') {
             setCheckoutMessage('Checkout closed. No payment was made.');
           } else if (
@@ -183,8 +212,8 @@ function LandingPage() {
     <>
       <main className="pricing-page">
         <section className="pricing-intro" id="passes">
-          <h1>Choose your plan</h1>
-          <p>One key, one PC, full access. Pick the one-time pass that fits how long you&apos;re playing.</p>
+          <h1>One key unlocks the full bundle.</h1>
+          <p>Get HooligansBot and SkinPreview together, plus a one-click Windows installer. Pick the one-time pass that fits how long you&apos;re playing.</p>
         </section>
 
         <section className="plan-grid" aria-label="License plans">
@@ -196,13 +225,13 @@ function LandingPage() {
                 <h2>{plan.days}</h2>
                 <p className="plan-description">{plan.detail}</p>
                 <div className="plan-price" aria-live="polite">
-                  {pricePreviews[plan.id] || 'Loading price…'}
+                  {pricePreviews[plan.id] || plan.price}
                   <span> one-time</span>
                 </div>
                 <button
                   className={highlighted ? 'button button-primary button-full' : 'button button-outline button-full'}
                   onClick={() => buyPlan(plan.id)}
-                  disabled={!paymentConfig || !pricePreviews[plan.id] || Boolean(busyTier)}
+                  disabled={!paymentConfig || (!paymentConfig.paddleEnabled && !paymentConfig.paypalEnabled) || Boolean(busyTier)}
                 >
                   {busyTier === plan.id ? 'Opening checkout…' : 'Get started'}
                 </button>
@@ -212,10 +241,10 @@ function LandingPage() {
                 <div className="plan-divider" />
                 <h3 className="included-heading">What&apos;s included</h3>
                 <ul className="plan-features">
-                  <li><FeatureCheck />Full license access</li>
-                  <li><FeatureCheck />One PC activation</li>
-                  <li><FeatureCheck />License key emailed after payment</li>
-                  <li><FeatureCheck />Account access to view expiry</li>
+                  {bundleFeatures.map((feature) => (
+                    <li key={feature}><FeatureCheck />{feature}</li>
+                  ))}
+                  <li><FeatureCheck />One license key unlocks both products</li>
                 </ul>
               </article>
             );
@@ -228,7 +257,7 @@ function LandingPage() {
             ? <p className="price-note" role="alert">Localized prices could not be loaded: {pricePreviewError}</p>
             : <p className="price-note">One-time payment. Paddle displays the total in your local currency.</p>}
         {checkoutError && <p className="form-error" role="alert">{checkoutError}</p>}
-        <p className="payment-note">Secure checkout via Paddle. Keys are emailed after payment is confirmed.</p>
+        <p className="payment-note">One license key unlocks HooligansBot and SkinPreview. Keys appear on screen after payment confirmation and are also emailed.</p>
         <ProductNotice />
       </main>
 
@@ -239,9 +268,9 @@ function LandingPage() {
             <p>Pay securely using Paddle or, when configured, PayPal. Payment details stay with your chosen provider.</p>
           </div>
           <div className="steps-grid">
-            <article><span>01</span><h3>Choose a pass</h3><p>Select the duration and pay securely with Paddle&apos;s hosted checkout or, when configured, PayPal.</p></article>
-            <article><span>02</span><h3>Check your inbox</h3><p>We&apos;ll email your license key to the address used at checkout. Keep it somewhere private.</p></article>
-            <article><span>03</span><h3>Install and activate</h3><p>Follow the product&apos;s installation instructions, enter your key in the plugin, and activate.</p></article>
+            <article><span>01</span><h3>Choose a bundle pass</h3><p>One key covers HooligansBot focus modes (F2–F5), smart bus recovery, curb climbing, the global anti-stuck watchdog, and SkinPreview (F6).</p></article>
+            <article><span>02</span><h3>Download the installer</h3><p>HooligansBot-Setup.exe installs BepInEx, both plugins, and the standalone License Activator tool on Windows.</p><a className="button button-outline install-download" href="/download/HooligansBot-Setup.exe">Download Installer</a></article>
+            <article><span>03</span><h3>Activate and play</h3><p>Use the emailed or on-screen key in License Activator. Manage your license and reset its HWID from your account once every 24 hours.</p></article>
           </div>
         </div>
       </section>
@@ -301,7 +330,12 @@ function CheckoutPage() {
         checkout,
         (event) => {
           if (event.name === 'checkout.completed') {
-            navigate('/welcome');
+            const transactionId = event.data?.transaction_id
+              || event.data?.transactionId
+              || event.data?.id;
+            navigate(transactionId
+              ? `/success?provider=paddle&transactionId=${encodeURIComponent(transactionId)}`
+              : '/success?provider=paddle');
           } else if (event.name === 'checkout.closed') {
             setError('Checkout was closed. No payment was made.');
             setBusy(false);
@@ -363,7 +397,7 @@ function CheckoutPage() {
                 method: 'POST',
                 body: JSON.stringify({ orderId: data.orderID })
               });
-              navigate('/success?provider=paypal');
+              navigate(`/success?provider=paypal&transactionId=${encodeURIComponent(data.orderID)}`);
             } catch (captureError) {
               setError(captureError.message);
               setBusy(false);
@@ -406,9 +440,11 @@ function CheckoutPage() {
         <span className="checkout-placeholder">{displayPrice}</span>
         <p>{licenseRef ? 'The time will be added to your existing license after payment.' : 'Your new license key will be emailed after payment.'}</p>
         <div className="checkout-options">
-          <button className="button button-primary button-full" onClick={beginPaddleCheckout} disabled={busy || !paymentConfig}>
-            {busy && provider === 'paddle' ? 'Opening Paddle…' : 'Pay with card (Paddle)'} <span>↗</span>
-          </button>
+          {paymentConfig?.paddleEnabled && (
+            <button className="button button-primary button-full" onClick={beginPaddleCheckout} disabled={busy}>
+              {busy && provider === 'paddle' ? 'Opening Paddle…' : 'Pay with card (Paddle)'} <span>↗</span>
+            </button>
+          )}
           {paymentConfig?.paypalEnabled && (
             <button className="button button-outline button-full" onClick={() => { setProvider('paypal'); setError(''); }} disabled={busy}>
               Pay with PayPal <span>↗</span>
@@ -417,6 +453,9 @@ function CheckoutPage() {
         </div>
         {provider === 'paypal' && <div className="paypal-buttons" ref={paypalButtonsRef} aria-label="PayPal checkout buttons" />}
         {!paymentConfig && !error && <p className="form-hint">Loading payment options…</p>}
+        {paymentConfig && !paymentConfig.paddleEnabled && !paymentConfig.paypalEnabled && (
+          <p className="form-hint" role="status">Payment options are being configured. Please check back soon.</p>
+        )}
         {error && <p className="form-error" role="alert">{error}</p>}
         {searchParams.has('cancelled') && <p className="form-hint">Checkout was cancelled; no payment was made.</p>}
       </div>
@@ -425,13 +464,93 @@ function CheckoutPage() {
 }
 
 function SuccessPage() {
+  const [searchParams] = useSearchParams();
+  const [checkout, setCheckout] = useState(null);
+  const [error, setError] = useState('');
+  const [copyMessage, setCopyMessage] = useState('');
+  const transactionId = searchParams.get('transactionId')
+    || searchParams.get('transaction_id')
+    || searchParams.get('token');
+
+  useEffect(() => {
+    if (!transactionId) return undefined;
+    let active = true;
+    let timeout;
+    let attempts = 0;
+
+    async function checkStatus() {
+      attempts += 1;
+      try {
+        const result = await api(
+          `/api/checkout-status?transactionId=${encodeURIComponent(transactionId)}`
+        );
+        if (!active) return;
+        if (result.status === 'completed') {
+          setCheckout(result);
+          setError('');
+          return;
+        }
+      } catch (statusError) {
+        if (!active) return;
+        setError(statusError.message);
+      }
+
+      if (attempts < 30 && active) {
+        timeout = window.setTimeout(checkStatus, 2000);
+      } else if (active) {
+        setError('Payment confirmation is taking longer than expected. Check your email or account for the key.');
+      }
+    }
+
+    checkStatus();
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+    };
+  }, [transactionId]);
+
+  async function copyKey() {
+    try {
+      await navigator.clipboard.writeText(checkout.licenseKey);
+      setCopyMessage('Key copied to clipboard.');
+    } catch (copyError) {
+      console.error('Could not copy the license key:', copyError);
+      setCopyMessage('Copy failed. Select the key above and copy it manually.');
+    }
+  }
+
   return (
     <main className="narrow-page success-page">
       <span className="success-mark" aria-hidden="true">✓</span>
       <div className="eyebrow">PAYMENT COMPLETE</div>
-      <h1>Check your email<br />for your key.</h1>
-      <p className="muted">Your license details will arrive at the email address you used at checkout. If it doesn&apos;t show up soon, check your spam folder.</p>
-      <Link className="button button-primary" to="/account">Go to my account <span>↗</span></Link>
+      <h1>{checkout ? 'Your license is ready.' : 'Confirming your payment…'}</h1>
+      <p className="muted">
+        {checkout
+          ? `License details for ${checkout.emailMasked}.`
+          : 'We are waiting for the payment provider to confirm your purchase. This page checks automatically.'}
+      </p>
+      {checkout && (
+        <section className="success-key" aria-label="Your license key">
+          <label htmlFor="license-key">Activation key</label>
+          <code id="license-key">{checkout.licenseKey}</code>
+          <p>Expires {formatDate(checkout.expiresAt)}</p>
+          <button className="button button-outline" onClick={copyKey}>Copy Key</button>
+          {copyMessage && <p className="form-hint" role="status">{copyMessage}</p>}
+          <p className="form-hint" role="status">
+            {checkout.emailSent
+              ? 'A copy was also sent to your email from the configured EMAIL_FROM sender.'
+              : 'Email delivery is pending or unavailable. Keep the key above; it is safely stored in your account.'}
+          </p>
+        </section>
+      )}
+      {!checkout && !transactionId && (
+        <p className="form-hint" role="status">If your key does not appear, check your email or sign in to your account.</p>
+      )}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="success-actions">
+        <a className="button button-primary" href="/download/HooligansBot-Setup.exe">Download HooligansBot-Setup.exe</a>
+        <Link className="button button-outline" to="/account">Go to my account <span>↗</span></Link>
+      </div>
     </main>
   );
 }
@@ -531,6 +650,7 @@ function AccountPage() {
     <main className="account-page page-wrap">
       <div className="eyebrow">CUSTOMER ACCOUNT</div>
       <h1>Your passes,<br /><span>all in one place.</span></h1>
+      <p><a className="button button-outline" href="/download/HooligansBot-Setup.exe">Download Installer</a></p>
       {!accountEmail ? (
         <section className="account-panel">
           <h2>{codeSent ? 'Enter your sign-in code' : 'Sign in with email'}</h2>
@@ -587,6 +707,14 @@ function formatDate(value) {
 
 const faqs = [
   {
+    question: 'What does one license key unlock?',
+    answer: 'One key unlocks HooligansBot and SkinPreview. HooligansBot includes F2–F5 focus modes, smart bus recovery, curb climbing, and the global anti-stuck watchdog. SkinPreview adds an in-game skin and class preview UI on F6.'
+  },
+  {
+    question: 'How do I install the bundle?',
+    answer: 'Download HooligansBot-Setup.exe on Windows. The one-click installer installs BepInEx, both plugins, and the standalone License Activator tool. Use your purchase key in License Activator to activate.'
+  },
+  {
     question: 'What happens if I reinstall or change PCs?',
     answer: 'Reinstalling on the same PC does not require a license reset. If you move to another PC, sign in to your account and use “Move to a new PC” to clear the current hardware binding. This self-service reset is limited to once every 24 hours per license.'
   },
@@ -626,6 +754,65 @@ function FaqPage() {
   );
 }
 
+const legalPolicies = {
+  '/terms': {
+    eyebrow: 'LEGAL',
+    title: 'Terms of Service',
+    sections: [
+      ['The service', 'A purchase provides a time-limited license to use HooligansBot and SkinPreview together. The selected duration is a one-time purchase and does not renew automatically. One license is intended for one PC; an account holder can clear its hardware binding once every 24 hours.'],
+      ['Delivery and activation', 'After the payment provider confirms a purchase, a license key is stored with the account and displayed on the checkout confirmation page when available. A copy is also sent to the email address used at checkout. The Windows installer is provided as a convenience and installs BepInEx, both plugins, and the License Activator.'],
+      ['Acceptable use', 'You are responsible for protecting your key, using the software lawfully, and checking the terms and rules of any game or third-party service you use it with. HooligansBot is independent software and is not affiliated with or endorsed by the game developer.'],
+      ['Payments and availability', 'Payments are processed by Paddle or PayPal. Their checkout, privacy, and payment terms also apply to the parts of your transaction they handle. We may update or maintain the website and software; these terms do not limit consumer rights that cannot legally be excluded.'],
+      ['Questions', 'For purchase or account questions, contact HooligansBot at hooligansgamebot@hotmail.com. Include your purchase email and Paddle or PayPal receipt.']
+    ]
+  },
+  '/privacy': {
+    eyebrow: 'LEGAL',
+    title: 'Privacy Policy',
+    sections: [
+      ['Who is responsible', 'HooligansBot is responsible for handling the personal information described in this policy. For privacy questions or requests, email hooligansgamebot@hotmail.com.'],
+      ['Information we handle', 'We use the checkout email address, license key, purchase provider and transaction reference, license status and expiry, and account sign-in codes to issue and manage licenses. The activation service also processes the hardware identifier needed to bind a key to a PC. The website uses a session cookie for signed-in account access and may process request metadata to protect the service from abuse.'],
+      ['How information is used', 'This information is used to confirm purchases, deliver and validate licenses, provide account access, send sign-in and license emails, support the once-per-24-hour hardware reset, and protect the service.'],
+      ['Service providers', 'Paddle or PayPal processes payment information for checkout. Resend is used to deliver transactional email. These providers process information under their own terms and privacy policies. The website does not receive or store full payment-card details.'],
+      ['Storage and security', 'License and account records are stored to operate the purchased service. We use access controls and security measures intended to protect these records, but no internet service can guarantee absolute security.'],
+      ['Your choices', 'You may use your account to review license status and expiry or request an eligible hardware reset. For privacy questions or requests, email HooligansBot at hooligansgamebot@hotmail.com.'],
+    ]
+  },
+  '/refund': {
+    eyebrow: 'LEGAL',
+    title: 'Refund & Cancellation Policy',
+    sections: [
+      ['One-time purchases', 'Passes are one-time purchases and do not renew automatically. There is no recurring subscription to cancel.'],
+      ['Refund requests', 'You may request a refund within 14 days of purchase if the license has not been activated or used. Once a key has been activated or used, the purchase is non-refundable, except where applicable law provides otherwise.'],
+      ['How to request a refund', 'Email HooligansBot at hooligansgamebot@hotmail.com with your purchase email and transaction reference. Paddle or PayPal may handle the payment refund and will confirm its status.'],
+      ['Consumer rights', 'This policy does not limit any rights that cannot legally be waived where you live.']
+    ]
+  }
+};
+
+function LegalPage({ policy }) {
+  return (
+    <main className="legal-page page-wrap">
+      <div className="eyebrow">{policy.eyebrow}</div>
+      <h1>{policy.title}</h1>
+      <article className="legal-content">
+        {policy.sections.map(([heading, content]) => (
+          <section key={heading}>
+            <h2>{heading}</h2>
+            <p>{content}</p>
+          </section>
+        ))}
+      </article>
+      <nav className="legal-navigation" aria-label="Legal pages">
+        <Link to="/terms">Terms</Link>
+        <Link to="/privacy">Privacy</Link>
+        <Link to="/refund">Refunds</Link>
+        <Link to="/faq">FAQ</Link>
+      </nav>
+    </main>
+  );
+}
+
 export default function App() {
   return (
     <div className="app-shell">
@@ -637,6 +824,9 @@ export default function App() {
         <Route path="/success" element={<SuccessPage />} />
         <Route path="/account" element={<AccountPage />} />
         <Route path="/faq" element={<FaqPage />} />
+        <Route path="/terms" element={<LegalPage policy={legalPolicies['/terms']} />} />
+        <Route path="/privacy" element={<LegalPage policy={legalPolicies['/privacy']} />} />
+        <Route path="/refund" element={<LegalPage policy={legalPolicies['/refund']} />} />
         <Route path="*" element={<LandingPage />} />
       </Routes>
       <Footer />

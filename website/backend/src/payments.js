@@ -65,10 +65,19 @@ async function deliverPaymentEmail(db, sendEmail, provider, eventId) {
     return;
   }
 
-  await sendEmail({
-    to: payment.email,
-    ...licenseEmail(payment.license_key, Boolean(payment.is_renewal))
-  });
+  try {
+    await sendEmail({
+      to: payment.email,
+      ...licenseEmail(payment.license_key, Boolean(payment.is_renewal))
+    });
+  } catch (error) {
+    console.error(
+      `License email delivery failed (${provider}, ${eventId}):`,
+      error instanceof Error ? error.message : 'Unknown email provider error'
+    );
+    return;
+  }
+
   db.prepare(`
     UPDATE processed_payments SET email_sent = 1
     WHERE payment_provider = ? AND provider_event_id = ?
@@ -243,6 +252,7 @@ export function createPaymentHandlers({
   paddleClientToken,
   paddleEnvironment,
   paddlePriceTiers,
+  paddleEnabled = Boolean(paddle && paddleWebhookSecret && paddleClientToken),
   paypalOrders,
   paypalClientId,
   paypalEnabled = Boolean(paypalOrders && paypalClientId),
@@ -251,6 +261,9 @@ export function createPaymentHandlers({
   appUrl
 }) {
   const issuePaidLicense = createAndEmailLicense({ db, sendEmail, jwtSecret });
+  const isPaddleEnabled = paddleEnabled && Boolean(
+    paddle && paddleWebhookSecret && paddleClientToken && paddlePriceTiers?.size
+  );
   const isPayPalEnabled = paypalEnabled && Boolean(paypalOrders && paypalClientId);
 
   return {
@@ -267,9 +280,11 @@ export function createPaymentHandlers({
         : undefined;
 
       response.json({
-        paddleClientToken,
-        paddleEnvironment,
-        paddlePrices: Object.fromEntries(paddlePriceTiers),
+        paddleEnabled: isPaddleEnabled,
+        paddleClientToken: isPaddleEnabled ? paddleClientToken : null,
+        paddleEnvironment: isPaddleEnabled ? paddleEnvironment : null,
+        prices: isPaddleEnabled ? Object.fromEntries(paddlePriceTiers) : {},
+        paddlePrices: isPaddleEnabled ? Object.fromEntries(paddlePriceTiers) : {},
         ...(countryCode ? { countryCode } : {}),
         paypalEnabled: isPayPalEnabled,
         paypalPrices: isPayPalEnabled ? Object.fromEntries(paypalPrices) : {},
@@ -278,7 +293,46 @@ export function createPaymentHandlers({
       });
     },
 
+    getCheckoutStatus(request, response) {
+      const transactionId = request.query?.transactionId;
+      if (typeof transactionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(transactionId)) {
+        throw new PaymentError(400, 'Enter a valid payment transaction ID.');
+      }
+
+      const payment = db.prepare(`
+        SELECT p.email, p.email_sent, l."key" AS license_key, l.expires_at
+        FROM processed_payments p
+        JOIN licenses l ON l."key" = p.license_key
+        WHERE p.provider_event_id = ?
+        LIMIT 1
+      `).get(transactionId);
+
+      if (!payment) {
+        response.json({
+          status: 'pending',
+          licenseKey: null,
+          expiresAt: null,
+          emailMasked: null,
+          emailSent: false
+        });
+        return;
+      }
+
+      const [localPart, domain] = payment.email.split('@');
+      const emailMasked = `${localPart.slice(0, 1)}***@${domain}`;
+      response.json({
+        status: 'completed',
+        licenseKey: payment.license_key,
+        expiresAt: payment.expires_at,
+        emailMasked,
+        emailSent: Boolean(payment.email_sent)
+      });
+    },
+
     async paddleWebhook(request, response) {
+      if (!isPaddleEnabled) {
+        throw new PaymentError(503, 'Paddle payments are not configured.');
+      }
       const signature = request.headers['paddle-signature'];
       let event;
       try {
@@ -365,6 +419,9 @@ export function createPaymentHandlers({
     },
 
     async createPaddleCheckout(request, response) {
+      if (!isPaddleEnabled) {
+        throw new PaymentError(503, 'Paddle checkout is not configured.');
+      }
       const tier = typeof request.body?.tier === 'string' ? request.body.tier : '';
       const priceId = [...paddlePriceTiers.entries()].find(([, value]) => value === tier)?.[0];
       if (!priceId) {

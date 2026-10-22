@@ -28,6 +28,8 @@ function createPythonLicenseDatabase(filename) {
       license_key TEXT NOT NULL,
       email TEXT NOT NULL
     );
+    INSERT INTO processed_events (event_id, checkout_session_id, license_key, email)
+    VALUES ('legacy-event', 'legacy-session', 'ABCDE-FGHIJ-KLMNO-PQRST', 'owner@example.com');
   `);
   db.close();
 }
@@ -70,7 +72,15 @@ test('database migration adds payment metadata once without replacing the shared
   const legacyLicense = secondOpen.prepare('SELECT hwid, status, note, blocked_attempts FROM licenses WHERE "key" = ?').get('ABCDE-FGHIJ-KLMNO-PQRST');
   assert.deepEqual(legacyLicense, { hwid: 'PC-A', status: 'active', note: 'legacy customer', blocked_attempts: 0 });
   assert.equal(secondOpen.prepare('SELECT email FROM licenses WHERE "key" = ?').get('FGHIJ-KLMNO-PQRSTU-VWXYZ').email, 'owner@example.com');
-  assert.equal(secondOpen.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'processed_events'").get(), undefined);
+  assert.deepEqual(
+    secondOpen.prepare('SELECT event_id, checkout_session_id, license_key, email FROM processed_events').get(),
+    {
+      event_id: 'legacy-event',
+      checkout_session_id: 'legacy-session',
+      license_key: 'ABCDE-FGHIJ-KLMNO-PQRST',
+      email: 'owner@example.com'
+    }
+  );
   assert.equal(secondOpen.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'processed_payments'").get().name, 'processed_payments');
   assert.equal(
     secondOpen.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'licenses'").get().name,

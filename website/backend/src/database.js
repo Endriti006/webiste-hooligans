@@ -79,7 +79,6 @@ export function openLicenseDatabase(databasePath) {
           reset_at TEXT NOT NULL
         );
       `);
-      db.exec('DROP TABLE IF EXISTS processed_events');
     });
     migrate.immediate();
     db.pragma('journal_mode = WAL');

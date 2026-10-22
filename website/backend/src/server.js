@@ -33,15 +33,12 @@ function requiredEnvironment(name) {
   return value;
 }
 
-const paddleApiKey = requiredEnvironment('PADDLE_API_KEY');
-const paddleWebhookSecret = requiredEnvironment('PADDLE_WEBHOOK_SECRET');
-const paddleClientToken = requiredEnvironment('PADDLE_CLIENT_TOKEN');
-const paddleEnvironment = requiredEnvironment('PADDLE_ENV').toLowerCase();
+const paddleApiKey = process.env.PADDLE_API_KEY?.trim() || '';
+const paddleWebhookSecret = process.env.PADDLE_WEBHOOK_SECRET?.trim() || '';
+const paddleClientToken = process.env.PADDLE_CLIENT_TOKEN?.trim() || '';
+const paddleEnvironment = process.env.PADDLE_ENV?.trim().toLowerCase() || '';
 const jwtSecret = requiredEnvironment('JWT_SECRET');
 const databasePath = requiredEnvironment('LICENSE_DB_PATH');
-const resendApiKey = requiredEnvironment('RESEND_API_KEY');
-const emailFrom = requiredEnvironment('EMAIL_FROM');
-const paypalConfiguration = getPayPalConfiguration(process.env);
 const appUrl = (process.env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
 const port = Number(process.env.PORT || 3000);
 const trustProxy = Number(process.env.TRUST_PROXY || 0);
@@ -55,17 +52,42 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 if (!Number.isInteger(trustProxy) || trustProxy < 0) {
   throw new Error('TRUST_PROXY must be a non-negative integer');
 }
-if (!['sandbox', 'production'].includes(paddleEnvironment)) {
-  throw new Error('PADDLE_ENV must be either sandbox or production');
+let paddle = null;
+let paddleEnabled = false;
+let paddlePriceTiers = new Map();
+if (!paddleApiKey || !paddleWebhookSecret || !paddleClientToken || !paddleEnvironment) {
+  console.warn('Paddle checkout disabled: configure PADDLE_API_KEY, PADDLE_WEBHOOK_SECRET, PADDLE_CLIENT_TOKEN, and PADDLE_ENV.');
+} else {
+  try {
+    if (!['sandbox', 'production'].includes(paddleEnvironment)) {
+      throw new Error('PADDLE_ENV must be either sandbox or production');
+    }
+    if (paddleEnvironment === 'sandbox' && !paddleClientToken.startsWith('test_')) {
+      throw new Error('PADDLE_CLIENT_TOKEN must be a sandbox test_ token when PADDLE_ENV=sandbox');
+    }
+    paddlePriceTiers = getPaddlePriceConfiguration(process.env);
+    paddle = new Paddle(paddleApiKey, {
+      environment: paddleEnvironment === 'sandbox' ? PaddleEnvironment.sandbox : PaddleEnvironment.production
+    });
+    paddleEnabled = true;
+  } catch (error) {
+    console.warn('Paddle checkout disabled:', error.message);
+  }
 }
-if (paddleEnvironment === 'sandbox' && !paddleClientToken.startsWith('test_')) {
-  throw new Error('PADDLE_CLIENT_TOKEN must be a sandbox test_ token when PADDLE_ENV=sandbox');
+let paypalConfiguration;
+try {
+  paypalConfiguration = getPayPalConfiguration(process.env);
+} catch (error) {
+  console.warn('PayPal checkout disabled:', error.message);
+  paypalConfiguration = {
+    enabled: false,
+    clientId: null,
+    clientSecret: null,
+    environment: null,
+    currency: 'USD',
+    prices: new Map()
+  };
 }
-const paddlePriceTiers = getPaddlePriceConfiguration(process.env);
-
-const paddle = new Paddle(paddleApiKey, {
-  environment: paddleEnvironment === 'sandbox' ? PaddleEnvironment.sandbox : PaddleEnvironment.production
-});
 const paypalOrders = paypalConfiguration.enabled
   ? new OrdersController(new PayPalClient({
     environment: paypalConfiguration.environment === 'live'
@@ -78,7 +100,7 @@ const paypalOrders = paypalConfiguration.enabled
   }))
   : null;
 const db = openLicenseDatabase(resolve(websiteRoot, databasePath));
-const sendEmail = createEmailSender(resendApiKey, emailFrom);
+const sendEmail = createEmailSender();
 const paymentHandlers = createPaymentHandlers({
   db,
   sendEmail,
@@ -88,6 +110,7 @@ const paymentHandlers = createPaymentHandlers({
   paddleClientToken,
   paddleEnvironment,
   paddlePriceTiers,
+  paddleEnabled,
   paypalEnabled: paypalConfiguration.enabled,
   paypalOrders,
   paypalPrices: paypalConfiguration.prices,
@@ -235,6 +258,10 @@ app.post(
   asyncHandler(paymentHandlers.paddleWebhook)
 );
 
+app.get('/api/health', (request, response) => {
+  response.json({ status: 'ok' });
+});
+
 app.use((request, response, next) => {
   if (request.path === '/api/activate' || request.path === '/api/check') {
     proxyLicenseRequest(request, response);
@@ -255,6 +282,25 @@ function authorizePaddleCheckout(request, response, next) {
 }
 
 app.get('/api/payment-config', paymentHandlers.getPaymentConfig);
+app.get('/api/checkout-status', (request, response, next) => {
+  const limits = checkLimits(
+    limiter,
+    'checkout-status',
+    request.ip || request.socket.remoteAddress || 'unknown',
+    request.query?.transactionId || 'invalid',
+    { ipMax: 30, emailMax: 30, windowMs: 15 * 60 * 1000 }
+  );
+  if (!limits.allowed) {
+    response.set('Retry-After', String(limits.retryAfterSeconds));
+    response.status(429).json({ error: 'Too many status checks. Please try again shortly.' });
+    return;
+  }
+  try {
+    paymentHandlers.getCheckoutStatus(request, response);
+  } catch (error) {
+    next(error);
+  }
+});
 app.post(
   '/api/checkout/paddle',
   authorizePaddleCheckout,
@@ -445,6 +491,31 @@ app.post('/api/account/reset-hwid', authorize, (request, response) => {
 });
 
 const frontendBuild = resolve(websiteRoot, 'frontend/dist');
+app.get('/download/HooligansBot-Setup.exe', (request, response, next) => {
+  const downloadUrl = process.env.INSTALLER_DOWNLOAD_URL?.trim();
+  if (downloadUrl) {
+    response.redirect(302, downloadUrl);
+    return;
+  }
+
+  const installerPath = [
+    resolve(websiteRoot, 'download', 'HooligansBot-Setup.exe'),
+    resolve(websiteRoot, 'downloadd', 'HooligansBot-Setup.exe')
+  ].find(existsSync);
+  if (!installerPath) {
+    response.status(404).json({ error: 'The installer has not been uploaded yet.' });
+    return;
+  }
+  response.download(installerPath, 'HooligansBot-Setup.exe', (error) => {
+      if (error) {
+        if (response.headersSent) {
+          response.destroy(error);
+        } else {
+          next(error);
+        }
+      }
+    });
+});
 if (existsSync(frontendBuild)) {
   app.use(express.static(frontendBuild));
   app.get('*', (request, response, next) => {

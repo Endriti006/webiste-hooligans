@@ -1,33 +1,35 @@
-Prompt for the AI in Visual Studio - connect Paddle and create the catalog
+Inspect the `webiste-hooligans` repository (`website/backend/`, `website/frontend/`, `website/app.py`, `Dockerfile`, and `docker/entrypoint.sh`). Note that in Railway production, email is configured via `RESEND_API_KEY` and `EMAIL_FROM`.
 
-Context: the paddle-catalog-setup, paddle-checkout-web, paddle-sandbox-testing and paddle-webhooks skills are already installed in this repo. A Paddle sandbox API key has been created in the Paddle dashboard (sandbox-vendors.paddle.com > Developer tools > Authentication) with Products (Read/Write), Prices (Read/Write), Transactions (Read/Write), and Checkout domain (Read) permissions. Do the following end to end - don't just describe the steps, do them.
+Please implement the following missing features and production safeguards without breaking the existing `/api/activate` and `/api/check` Python proxy contract or existing backend tests:
 
-1. Connect the Paddle sandbox MCP server
-If .vscode/mcp.json does not already define a "paddle-sandbox" server pointing at https://sandbox-mcp.paddle.com/mcp, create/update it. Also add a "paddle-docs" server pointing at https://paddlehq.mcp.kapa.ai (no auth needed).
-For the API key: do NOT ask me to paste it into chat. Either read it from an environment variable I'll set locally (PADDLE_SANDBOX_API_KEY) and reference that in mcp.json via VS Code's input/env substitution, or prompt me with VS Code's own secure input box if your tooling supports that. Tell me exactly which one you used and what I need to do on my end to supply the key.
-Confirm the connection works (e.g. list products via the MCP tool) before moving on, and show me the result.
-2. Create the product catalog in Paddle sandbox
+1. Resilient Server Startup & Resend Error Handling (`website/backend/src/server.js`, `email.js`, & `payments.js`):
+- Ensure `email.js` uses `process.env.RESEND_API_KEY` and `process.env.EMAIL_FROM`. If Resend returns an error when emailing a license key (for example, if `EMAIL_FROM` is an unverified domain or Resend rate-limits), catch and log the error cleanly (`email_sent = 0` in `processed_payments`) WITHOUT failing the webhook or losing the generated license key in the `licenses` table.
+- Do NOT crash the entire Express process at startup if optional storefront environment variables (such as PayPal credentials or `PADDLE_WEBHOOK_SECRET` during initial setup) are missing. Always allow the server to boot so `/api/activate`, `/api/check`, and `/api/health` stay online for game clients.
+- Expose active payment provider availability through `/api/payment-config` (e.g., `{ paddleEnabled, paypalEnabled, paddleClientToken, paddleEnvironment, prices }`).
 
-Using the paddle-catalog-setup skill and the paddle-sandbox MCP tools (try MCP tools first per that skill's own guidance; fall back to a Node SDK seed script only if the MCP tools don't support it), create ONE product ("HooligansBot Access" or similar) with FOUR one-time prices:
+2. Instant On-Screen License Key Fulfilment on Checkout Success (`website/backend/src/server.js` & `website/frontend/src/App.jsx`):
+- Add `GET /api/checkout-status?transactionId=...` (rate-limited by IP) that looks up `processed_payments` / `licenses` by the completed Paddle transaction ID (or PayPal order ID) and returns `{ status, licenseKey, expiresAt, emailMasked, emailSent }`.
+- Update the frontend `/success` page (and Paddle Checkout `successCallback` / URL query handling) so that right after payment completes, it polls `/api/checkout-status` and displays the customer's `XXXXX-XXXXX-XXXXX-XXXXX` activation key directly on the screen with a "Copy Key" button and a "Download HooligansBot-Setup.exe" button, alongside a note that a copy was also sent via `EMAIL_FROM`.
 
-Tier	Price
-1 Month	EUR 50
-6 Months	EUR 250
-9 Months	EUR 350
-1 Year	EUR 450
+3. Installer Download Route (`website/backend/src/server.js` & `website/frontend/src/App.jsx`):
+- Support serving the installer at `GET /download/HooligansBot-Setup.exe`:
+  * If `INSTALLER_DOWNLOAD_URL` is set in environment variables, redirect (`302`) to that URL.
+  * Otherwise, serve `website/download/HooligansBot-Setup.exe` if present on disk, or return a clear 404 JSON/page if not uploaded yet.
+- Wire the "Download Installer" buttons on the `/success` page, `/account` page, and installation guide to `/download/HooligansBot-Setup.exe`.
 
-These are one-time purchases, not recurring subscriptions - make sure each price is created as a non-recurring/one-time price, not a subscription price.
+4. Update Storefront Copy for the HooligansBot + SkinPreview Bundle (`website/frontend/src/App.jsx`):
+- Update the hero, feature checklist on the 4 pricing cards (1 Month €50, 6 Months €250, 9 Months €350, 1 Year €450), and FAQ/Install guide to highlight that a single license key unlocks:
+  * HooligansBot (F2–F5 focus modes, smart bus recovery, curb climbing, global anti-stuck watchdog).
+  * SkinPreview (F6 in-game skin & class preview UI).
+  * 1-Click Windows Installer (`HooligansBot-Setup.exe`) that automatically installs BepInEx, both plugins, and the standalone License Activator tool.
+  * Self-service HWID reset from the Account page (1 reset per 24 hours).
 
-After creating them, print the resulting price IDs (pri_...) clearly labeled by tier.
+5. Paddle Verification Legal Pages (`website/frontend/src/App.jsx` & `styles.css`):
+- Add clean, accessible routes or views for `/terms` (Terms of Service), `/privacy` (Privacy Policy), and `/refund` (Refund & Cancellation Policy) and link them in the footer so the site passes Paddle's domain review.
 
-3. Update the website backend to match these tiers
+6. Git & Security Cleanup (`website/.gitignore` & `.env.example`):
+- Ensure `.env`, `*.db`, `*.db-shm`, `*.db-wal`, `__pycache__/`, and `*.pyc` are in `.gitignore`, and untrack `website/licenses-dev.db` (`git rm --cached`) if tracked.
+- Ensure `.env.example` documents `RESEND_API_KEY`, `EMAIL_FROM`, `LICENSE_DB_PATH`, `PRIVATE_KEY_XML`, `TRUST_PROXY`, `JWT_SECRET`, `INSTALLER_DOWNLOAD_URL`, and the Paddle/PayPal variables.
 
-The backend currently maps Stripe/Paddle price IDs to a day count using 3/7/30/365 (from an earlier 3-day/7-day/30-day/365-day tier design). That no longer matches the actual product. Update:
-
-The price-id-to-duration mapping in backend/src (wherever PADDLE_PRICE_* env vars are read) to use these 4 new price IDs, mapped to 30, 180, 270, and 365 days respectively (1/6/9/12 months, approximated in days for the license expiry calculation - confirm this approximation is acceptable or suggest a calendar-month-based alternative if one is easy to implement correctly).
-Rename the env vars from PADDLE_PRICE_3D/7D/30D/365D to PADDLE_PRICE_1M/6M/9M/12M (or similar clear names) throughout the codebase - grep for the old names to make sure none are left behind.
-Update website/admin.py's ALLOWED_DAYS set (currently {3, 7, 30, 365}) to {30, 180, 270, 365} to match, so admin.py create-key --days stays consistent with what's actually sold.
-Update any frontend pricing-tier labels/copy that still say "3-Day"/"7-Day"/"Monthly"/"Yearly" to say "1 Month"/"6 Months"/"9 Months"/"1 Year" instead.
-4. Report back
-
-List: the 4 price IDs created, the exact env var names I now need to set in Railway (including these new PADDLE_PRICE_* ones), and confirm npm test --workspace backend and dotnet build-equivalent Python checks (or just python -m py_compile on admin.py/app.py) still pass after the changes.
+7. Verification:
+- Run `npm test --workspace backend`, `py -3.12 -m pytest website/test -q`, and `npm run build --workspace frontend`, and confirm all tests and the production build pass with 0 errors.
