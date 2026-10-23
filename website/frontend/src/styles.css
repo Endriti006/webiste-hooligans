@@ -261,6 +261,15 @@ h1, h2, h3 { font-family: 'Space Grotesk', sans-serif; }
 .success-key .button { justify-self: start; }
 .success-actions { display: flex; flex-wrap: wrap; gap: 12px; }
 .install-download { margin-top: 12px; }
+.admin-test-page { min-height: calc(100vh - 180px); }
+.admin-test-card, .admin-test-result { display: grid; gap: 12px; max-width: 520px; margin-top: 24px; padding: 22px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.admin-test-card label { color: #d4d5cb; font-size: 12px; }
+.admin-test-card label span { color: var(--muted); }
+.admin-test-card input, .admin-test-card select { width: 100%; min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: var(--bg); }
+.admin-test-card .button { margin-top: 7px; }
+.admin-test-result code { overflow-wrap: anywhere; color: var(--text); font: 600 clamp(14px, 3.2vw, 20px) 'DM Mono', monospace; letter-spacing: .035em; }
+.admin-test-result p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.admin-test-result .button { justify-self: start; }
 
 @media (max-width: 560px) {
   .footer-links { gap: 12px; font-size: 10px; }

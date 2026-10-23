@@ -14,6 +14,7 @@ import { openLicenseDatabase } from './database.js';
 import {
   getPayPalConfiguration,
   getPaddlePriceConfiguration,
+  createAdminTestKeyHandler,
   licenseReference,
   normalizeEmail,
   referencesMatch
@@ -282,6 +283,10 @@ function authorizePaddleCheckout(request, response, next) {
 }
 
 app.get('/api/payment-config', paymentHandlers.getPaymentConfig);
+app.post(
+  '/api/admin/create-test-key',
+  createAdminTestKeyHandler({ db, limiter })
+);
 app.get('/api/checkout-status', (request, response, next) => {
   const limits = checkLimits(
     limiter,

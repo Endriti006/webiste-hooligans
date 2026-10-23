@@ -555,6 +555,96 @@ function SuccessPage() {
   );
 }
 
+function AdminTestPage() {
+  const [secret, setSecret] = useState('');
+  const [days, setDays] = useState('1');
+  const [note, setNote] = useState('1-day-test');
+  const [license, setLicense] = useState(null);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function generateKey(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    setMessage('');
+    setLicense(null);
+    try {
+      const result = await api('/api/admin/create-test-key', {
+        method: 'POST',
+        headers: { 'x-admin-secret': secret },
+        body: JSON.stringify({ days: Number(days), note })
+      });
+      setLicense(result);
+      setSecret('');
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyKey() {
+    try {
+      await navigator.clipboard.writeText(license.licenseKey);
+      setMessage('Key copied to clipboard.');
+    } catch (copyError) {
+      console.error('Could not copy the test license key:', copyError);
+      setMessage('Copy failed. Select the key above and copy it manually.');
+    }
+  }
+
+  return (
+    <main className="narrow-page admin-test-page">
+      <div className="eyebrow">PRIVATE ADMIN TOOL</div>
+      <h1>Generate a test key</h1>
+      <p className="muted">Creates an active test license in the shared license database.</p>
+      <form className="admin-test-card" onSubmit={generateKey}>
+        <label htmlFor="admin-secret">Admin Secret</label>
+        <input
+          id="admin-secret"
+          type="password"
+          autoComplete="current-password"
+          required
+          value={secret}
+          onChange={(event) => setSecret(event.target.value)}
+        />
+        <label htmlFor="test-key-days">Duration</label>
+        <select id="test-key-days" value={days} onChange={(event) => setDays(event.target.value)}>
+          <option value="1">1 Day (Test)</option>
+          <option value="7">7 Days</option>
+          <option value="30">30 Days</option>
+          <option value="90">90 Days</option>
+          <option value="365">365 Days</option>
+        </select>
+        <label htmlFor="test-key-note">Note <span>(optional)</span></label>
+        <input
+          id="test-key-note"
+          type="text"
+          maxLength="120"
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+        />
+        <button className="button button-primary button-full" disabled={busy}>
+          {busy ? 'Generating…' : 'Generate 1-Day Test Key'}
+        </button>
+      </form>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {license && (
+        <section className="admin-test-result" aria-label="Generated test license key">
+          <div className="eyebrow">TEST KEY CREATED</div>
+          <code>{license.licenseKey}</code>
+          <p>Expires <time dateTime={license.expiresAt}>{new Date(license.expiresAt).toLocaleString()}</time></p>
+          <p>{license.days} day{license.days === 1 ? '' : 's'} · {license.note || 'No note'}</p>
+          <button className="button button-outline" onClick={copyKey}>Copy Key</button>
+          {message && <p className="form-hint" role="status">{message}</p>}
+        </section>
+      )}
+    </main>
+  );
+}
+
 function AccountPage() {
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
@@ -822,6 +912,7 @@ export default function App() {
         <Route path="/checkout" element={<CheckoutPage />} />
         <Route path="/welcome" element={<SuccessPage />} />
         <Route path="/success" element={<SuccessPage />} />
+        <Route path="/admin-test" element={<AdminTestPage />} />
         <Route path="/account" element={<AccountPage />} />
         <Route path="/faq" element={<FaqPage />} />
         <Route path="/terms" element={<LegalPage policy={legalPolicies['/terms']} />} />
