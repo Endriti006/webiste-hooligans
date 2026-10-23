@@ -269,8 +269,12 @@ function LandingPage() {
           </div>
           <div className="steps-grid">
             <article><span>01</span><h3>Choose a bundle pass</h3><p>One key covers HooligansBot focus modes (F2–F5), smart bus recovery, curb climbing, the global anti-stuck watchdog, and SkinPreview (F6).</p></article>
-            <article><span>02</span><h3>Download the installer</h3><p>HooligansBot-Setup.exe installs BepInEx, both plugins, and the standalone License Activator tool on Windows.</p><a className="button button-outline install-download" href="/download/HooligansBot-Setup.exe">Download Installer</a></article>
+            <article><span>02</span><h3>Download the installer</h3><p>HooligansBot-Setup.exe installs BepInEx, both plugins, and the standalone License Activator tool on Windows.</p></article>
             <article><span>03</span><h3>Activate and play</h3><p>Use the emailed or on-screen key in License Activator. Manage your license and reset its HWID from your account once every 24 hours.</p></article>
+          </div>
+          <div className="preinstall-download">
+            <p>Already have a key or want to pre-install? Download HooligansBot-Setup.exe here (requires an active license key to activate in-game).</p>
+            <a className="button button-outline" href="/download/HooligansBot-Setup.exe">Download HooligansBot-Setup.exe</a>
           </div>
         </div>
       </section>
@@ -519,6 +523,16 @@ function SuccessPage() {
     }
   }
 
+  async function downloadInstaller() {
+    try {
+      await navigator.clipboard.writeText(checkout.licenseKey);
+      setCopyMessage('License key auto-copied to clipboard for setup!');
+    } catch (copyError) {
+      console.error('Could not auto-copy the license key for setup:', copyError);
+      setCopyMessage('Key could not be copied automatically. Copy it above before setup.');
+    }
+  }
+
   return (
     <main className="narrow-page success-page">
       <span className="success-mark" aria-hidden="true">✓</span>
@@ -530,17 +544,43 @@ function SuccessPage() {
           : 'We are waiting for the payment provider to confirm your purchase. This page checks automatically.'}
       </p>
       {checkout && (
-        <section className="success-key" aria-label="Your license key">
-          <label htmlFor="license-key">Activation key</label>
-          <code id="license-key">{checkout.licenseKey}</code>
-          <p>Expires {formatDate(checkout.expiresAt)}</p>
-          <button className="button button-outline" onClick={copyKey}>Copy Key</button>
-          {copyMessage && <p className="form-hint" role="status">{copyMessage}</p>}
-          <p className="form-hint" role="status">
-            {checkout.emailSent
-              ? 'A copy was also sent to your email from the configured EMAIL_FROM sender.'
-              : 'Email delivery is pending or unavailable. Keep the key above; it is safely stored in your account.'}
-          </p>
+        <section className="success-onboarding" aria-label="Installation steps">
+          <ol>
+            <li>
+              <span className="onboarding-number">01</span>
+              <div className="onboarding-content">
+                <h2>Copy your activation key</h2>
+                <code id="license-key">{checkout.licenseKey}</code>
+                <button className="button button-outline" onClick={copyKey}>Copy Key</button>
+                {copyMessage && <p className="onboarding-message" role="status">{copyMessage}</p>}
+                <p className="form-hint">
+                  Expires {formatDate(checkout.expiresAt)}. {checkout.emailSent
+                    ? 'A copy was also sent to your checkout email.'
+                    : 'Email delivery is pending or unavailable; your key is safely stored in your account.'}
+                </p>
+              </div>
+            </li>
+            <li>
+              <span className="onboarding-number">02</span>
+              <div className="onboarding-content">
+                <h2>Download the installer</h2>
+                <a
+                  className="button button-primary"
+                  href="/download/HooligansBot-Setup.exe"
+                  onClick={downloadInstaller}
+                >
+                  Download HooligansBot-Setup.exe
+                </a>
+              </div>
+            </li>
+            <li>
+              <span className="onboarding-number">03</span>
+              <div className="onboarding-content">
+                <h2>Run the installer and launch Hooligans</h2>
+                <p>Paste your key with Ctrl+V when prompted, then launch Hooligans.</p>
+              </div>
+            </li>
+          </ol>
         </section>
       )}
       {!checkout && !transactionId && (
@@ -548,7 +588,6 @@ function SuccessPage() {
       )}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="success-actions">
-        <a className="button button-primary" href="/download/HooligansBot-Setup.exe">Download HooligansBot-Setup.exe</a>
         <Link className="button button-outline" to="/account">Go to my account <span>↗</span></Link>
       </div>
     </main>
@@ -740,7 +779,10 @@ function AccountPage() {
     <main className="account-page page-wrap">
       <div className="eyebrow">CUSTOMER ACCOUNT</div>
       <h1>Your passes,<br /><span>all in one place.</span></h1>
-      <p><a className="button button-outline" href="/download/HooligansBot-Setup.exe">Download Installer</a></p>
+      <section className="account-download">
+        <p>Already have a key or want to pre-install? Download HooligansBot-Setup.exe here (requires an active license key to activate in-game).</p>
+        <a className="button button-outline" href="/download/HooligansBot-Setup.exe">Download HooligansBot-Setup.exe</a>
+      </section>
       {!accountEmail ? (
         <section className="account-panel">
           <h2>{codeSent ? 'Enter your sign-in code' : 'Sign in with email'}</h2>

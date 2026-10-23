@@ -260,7 +260,20 @@ h1, h2, h3 { font-family: 'Space Grotesk', sans-serif; }
 .success-key p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
 .success-key .button { justify-self: start; }
 .success-actions { display: flex; flex-wrap: wrap; gap: 12px; }
-.install-download { margin-top: 12px; }
+.success-onboarding { width: 100%; margin: 26px 0; padding: 22px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.success-onboarding ol { display: grid; gap: 22px; margin: 0; padding: 0; list-style: none; }
+.success-onboarding li { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 12px; }
+.onboarding-number { display: grid; width: 30px; height: 30px; place-items: center; border: 1px solid var(--lime); border-radius: 50%; color: var(--lime); font: 11px 'DM Mono', monospace; }
+.onboarding-content { display: grid; justify-items: start; gap: 10px; min-width: 0; }
+.onboarding-content h2 { margin: 3px 0 0; font-size: 17px; }
+.onboarding-content code { overflow-wrap: anywhere; color: var(--text); font: 600 clamp(14px, 3.2vw, 20px) 'DM Mono', monospace; letter-spacing: .035em; }
+.onboarding-content p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.onboarding-content .form-hint { margin-top: 0; }
+.onboarding-message { padding: 8px 11px; border: 1px solid #537640; border-radius: 5px; color: #c8f1a4 !important; background: #1b2b17; font-size: 11px !important; }
+.preinstall-download, .account-download { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-top: 30px; padding: 18px; border: 1px solid var(--line); border-radius: 8px; background: #111113; }
+.preinstall-download p, .account-download p { max-width: 680px; margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.preinstall-download .button, .account-download .button { flex: 0 0 auto; }
+.account-download { max-width: 860px; margin: 0 0 28px; }
 .admin-test-page { min-height: calc(100vh - 180px); }
 .admin-test-card, .admin-test-result { display: grid; gap: 12px; max-width: 520px; margin-top: 24px; padding: 22px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .admin-test-card label { color: #d4d5cb; font-size: 12px; }
@@ -276,4 +289,5 @@ h1, h2, h3 { font-family: 'Space Grotesk', sans-serif; }
   .legal-page { padding-block: 51px 70px; }
   .legal-navigation { flex-wrap: wrap; }
   .success-actions { align-items: stretch; flex-direction: column; }
+  .preinstall-download, .account-download { align-items: flex-start; flex-direction: column; }
 }
