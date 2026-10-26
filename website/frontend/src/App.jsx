@@ -123,6 +123,19 @@ function ProductNotice() {
   );
 }
 
+function InstallerSafetyNote() {
+  return (
+    <aside className="installer-safety-note" aria-label="Windows SmartScreen and browser download note">
+      <h3>Windows SmartScreen / Browser Note</h3>
+      <p>Because HooligansBot is an independent Unity mod, your browser or Windows Defender may show an &quot;Unrecognized app&quot; prompt.</p>
+      <ol>
+        <li>If downloading the ZIP, extract <code>HooligansBot-Setup.exe</code> and open it. If downloading the EXE directly, click <strong>Keep</strong>, then <strong>Keep anyway</strong> in your browser.</li>
+        <li>When Windows SmartScreen appears, click <strong>More info</strong>, then <strong>Run anyway</strong> to launch setup.</li>
+      </ol>
+    </aside>
+  );
+}
+
 function LandingPage() {
   const navigate = useNavigate();
   const [paymentConfig, setPaymentConfig] = useState(null);
@@ -276,8 +289,12 @@ function LandingPage() {
           </div>
           <div className="preinstall-download">
             <p>Already have a key or want to pre-install? Download HooligansBot-Setup.exe here (requires an active license key to activate in-game).</p>
-            <a className="button button-outline" href="/download/HooligansBot-Setup.exe">Download HooligansBot-Setup.exe</a>
+            <div className="download-options">
+              <a className="button button-primary" href="/download/HooligansBot-Setup.zip">Download ZIP (Recommended - No Browser Block)</a>
+              <a className="button button-outline" href="/download/HooligansBot-Setup.exe">Download EXE directly</a>
+            </div>
           </div>
+          <InstallerSafetyNote />
         </div>
       </section>
       <section className="closing-cta page-wrap">
@@ -623,13 +640,23 @@ function SuccessPage() {
               <span className="onboarding-number">02</span>
               <div className="onboarding-content">
                 <h2>Download the installer</h2>
-                <a
-                  className="button button-primary"
-                  href="/download/HooligansBot-Setup.exe"
-                  onClick={downloadInstaller}
-                >
-                  Download HooligansBot-Setup.exe
-                </a>
+                <div className="download-options">
+                  <a
+                    className="button button-primary"
+                    href="/download/HooligansBot-Setup.zip"
+                    onClick={downloadInstaller}
+                  >
+                    Download ZIP (Recommended - No Browser Block)
+                  </a>
+                  <a
+                    className="button button-outline"
+                    href="/download/HooligansBot-Setup.exe"
+                    onClick={downloadInstaller}
+                  >
+                    Download EXE directly
+                  </a>
+                </div>
+                <InstallerSafetyNote />
               </div>
             </li>
             <li>

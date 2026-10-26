@@ -496,31 +496,45 @@ app.post('/api/account/reset-hwid', authorize, (request, response) => {
 });
 
 const frontendBuild = resolve(websiteRoot, 'frontend/dist');
-app.get('/download/HooligansBot-Setup.exe', (request, response, next) => {
-  const downloadUrl = process.env.INSTALLER_DOWNLOAD_URL?.trim();
-  if (downloadUrl) {
-    response.redirect(302, downloadUrl);
-    return;
-  }
+function serveInstaller(filename, contentType) {
+  return (request, response, next) => {
+    if (filename === 'HooligansBot-Setup.exe') {
+      const downloadUrl = process.env.INSTALLER_DOWNLOAD_URL?.trim();
+      if (downloadUrl) {
+        response.redirect(302, downloadUrl);
+        return;
+      }
+    }
 
-  const installerPath = [
-    resolve(websiteRoot, 'download', 'HooligansBot-Setup.exe'),
-    resolve(websiteRoot, 'downloadd', 'HooligansBot-Setup.exe')
-  ].find(existsSync);
-  if (!installerPath) {
-    response.status(404).json({ error: 'The installer has not been uploaded yet.' });
-    return;
-  }
-  response.download(installerPath, 'HooligansBot-Setup.exe', (error) => {
-      if (error) {
+    const installerPath = resolve(websiteRoot, 'download', filename);
+    if (!existsSync(installerPath)) {
+      response.status(404).json({ error: `The installer ${filename} has not been uploaded yet.` });
+      return;
+    }
+
+    response
+      .type(contentType)
+      .set('Content-Disposition', `attachment; filename="${filename}"`)
+      .set('X-Content-Type-Options', 'nosniff')
+      .sendFile(installerPath, (error) => {
+        if (!error) return;
         if (response.headersSent) {
           response.destroy(error);
         } else {
           next(error);
         }
-      }
-    });
-});
+      });
+  };
+}
+
+app.get('/download/HooligansBot-Setup.exe', serveInstaller(
+  'HooligansBot-Setup.exe',
+  'application/octet-stream'
+));
+app.get('/download/HooligansBot-Setup.zip', serveInstaller(
+  'HooligansBot-Setup.zip',
+  'application/zip'
+));
 if (existsSync(frontendBuild)) {
   app.use(express.static(frontendBuild));
   app.get('*', (request, response, next) => {
