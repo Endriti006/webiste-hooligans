@@ -51,6 +51,29 @@ function paddleAccountProof(email, tier, secret) {
   return customIdProof(`paddle-account:${email}:${tier}`, secret);
 }
 
+async function getPaddleCustomerEmail(transaction, paddle) {
+  const customData = transaction.customData || transaction.custom_data || {};
+  const directEmail = [
+    transaction.customer?.email,
+    transaction.billingDetails?.email,
+    transaction.billing_details?.email,
+    customData.email
+  ].map(normalizeEmail).find(Boolean);
+  if (directEmail) {
+    return directEmail;
+  }
+
+  const customerId = transaction.customerId
+    || transaction.customer_id
+    || transaction.customer?.id;
+  if (!customerId) {
+    return null;
+  }
+
+  const customer = await paddle.customers.get(customerId);
+  return normalizeEmail(customer?.email);
+}
+
 function paymentAlreadyRecorded(db, provider, eventId) {
   return db.prepare(`
     SELECT payment_provider, provider_event_id, license_key, email, is_renewal, email_sent
@@ -369,17 +392,12 @@ export function createPaymentHandlers({
         throw new Error(`Paddle transaction ${transaction.id} used an unmapped price ID`);
       }
 
-      const email = normalizeEmail(transaction.customer?.email);
-      if (!email && transaction.customerId) {
-        const customer = await paddle.customers.get(transaction.customerId);
-        transaction.customer = customer;
-      }
-      const customerEmail = normalizeEmail(email || transaction.customer?.email);
+      const customerEmail = await getPaddleCustomerEmail(transaction, paddle);
       if (!customerEmail) {
         throw new Error(`Paddle transaction ${transaction.id} did not provide a valid customer email`);
       }
 
-      const customData = transaction.customData || {};
+      const customData = transaction.customData || transaction.custom_data || {};
       let licenseRef = null;
       let licenseEmailAddress = customerEmail;
       if (customData.account_email !== undefined || customData.account_proof !== undefined) {

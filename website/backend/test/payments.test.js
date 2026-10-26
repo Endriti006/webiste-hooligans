@@ -29,6 +29,7 @@ async function paymentFixture(context, {
   paddleEvent,
   paypalOrder,
   sendEmail,
+  paddleCustomer = { email: 'buyer@example.com' },
   paypalEnabled = true
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'hooligans-payments-'));
@@ -55,6 +56,7 @@ async function paymentFixture(context, {
   });
 
   const emails = [];
+  const paddleCustomerLookups = [];
   const emailSender = sendEmail || (async (message) => { emails.push(message); });
   const paddle = {
     webhooks: {
@@ -68,7 +70,10 @@ async function paymentFixture(context, {
       }
     },
     customers: {
-      get: async () => ({ email: 'buyer@example.com' })
+      get: async (customerId) => {
+        paddleCustomerLookups.push(customerId);
+        return paddleCustomer;
+      }
     }
   };
 
@@ -147,6 +152,7 @@ async function paymentFixture(context, {
   return {
     db,
     emails,
+    paddleCustomerLookups,
     orders,
     handlers,
     request: (path, options = {}) => fetch(`http://127.0.0.1:${server.address().port}${path}`, options)
@@ -252,6 +258,41 @@ test('Paddle webhook validates its signature and issues an idempotent license', 
   assert.equal(fixture.db.prepare('SELECT provider_event_id FROM licenses').get().provider_event_id, 'txn_123');
   assert.equal(fixture.emails.length, 1);
   assert.equal(fixture.emails[0].to, 'buyer@example.com');
+});
+
+test('Paddle webhook uses billing email and fetches customer email when omitted', async (context) => {
+  const billingEvent = paddleEvent();
+  billingEvent.data.customer = null;
+  billingEvent.data.customerId = 'ctm_billing';
+  billingEvent.data.billingDetails = { email: 'billing@example.com' };
+  const billingFixture = await paymentFixture(context, { paddleEvent: billingEvent });
+  const billingResponse = await billingFixture.request('/api/paddle-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'paddle-signature': 'valid-signature' },
+    body: '{"event":"transaction.completed"}'
+  });
+  assert.equal(billingResponse.status, 200);
+  assert.equal(billingFixture.db.prepare('SELECT email FROM licenses').get().email, 'billing@example.com');
+  assert.equal(billingFixture.emails[0].to, 'billing@example.com');
+  assert.deepEqual(billingFixture.paddleCustomerLookups, []);
+
+  const customerEvent = paddleEvent();
+  customerEvent.data.customer = null;
+  customerEvent.data.customerId = undefined;
+  customerEvent.data.customer_id = 'ctm_fetched';
+  const customerFixture = await paymentFixture(context, {
+    paddleEvent: customerEvent,
+    paddleCustomer: { email: 'checkout@example.net' }
+  });
+  const customerResponse = await customerFixture.request('/api/paddle-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'paddle-signature': 'valid-signature' },
+    body: '{"event":"transaction.completed"}'
+  });
+  assert.equal(customerResponse.status, 200);
+  assert.deepEqual(customerFixture.paddleCustomerLookups, ['ctm_fetched']);
+  assert.equal(customerFixture.db.prepare('SELECT email FROM licenses').get().email, 'checkout@example.net');
+  assert.equal(customerFixture.emails[0].to, 'checkout@example.net');
 });
 
 test('Paddle checkout returns the exact configured one-time price ID for each tier', async (context) => {

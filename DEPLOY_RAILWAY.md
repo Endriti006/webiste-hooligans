@@ -46,8 +46,11 @@ Set these variables in the service's **Variables** panel:
 | `PAYPAL_PRICE_6M` | PayPal fixed amount for the 6-month pass; required when enabled |
 | `PAYPAL_PRICE_9M` | PayPal fixed amount for the 9-month pass; required when enabled |
 | `PAYPAL_PRICE_12M` | PayPal fixed amount for the 1-year pass; required when enabled |
-| `RESEND_API_KEY` | Resend transactional-email API key |
-| `EMAIL_FROM` | Verified sender, such as `HooligansBot <licenses@example.com>` |
+| `SMTP_USER` | Optional Gmail address used as the primary transactional-email sender |
+| `SMTP_PASS` | Google App Password for `SMTP_USER` (requires Google 2-Step Verification) |
+| `SMTP_PORT` | Optional Gmail SMTP port: `465` (default) or `587` |
+| `RESEND_API_KEY` | Resend API key used when SMTP is not configured |
+| `EMAIL_FROM` | Sender address authorized for Gmail SMTP, or a verified Resend sender |
 | `JWT_SECRET` | A private random secret of at least 32 characters |
 | `APP_URL` | The public HTTPS URL of this Railway service, without a trailing slash |
 | `TRUST_PROXY` | `1` to trust Railway's single reverse-proxy hop |

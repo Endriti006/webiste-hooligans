@@ -1,20 +1,20 @@
-Please apply the following updates to `website/backend/src/server.js`, `website/frontend/src/App.jsx`, and the `website/download/` directory:
+I tested buying in an Incognito window with a completely different email address, and the license key email STILL went to `endrit.kryeziu006@gmail.com`!
 
-1. Copy Installer & Create `.zip` Bundle in `website/download/`:
-- Ensure `website/download/` is a directory.
-- Copy `C:\Users\endri\Desktop\New folder (6)\Ats-test\dist\HooligansBot-Setup.exe` into `website/download/HooligansBot-Setup.exe`.
-- Create a compressed zip archive of it at `website/download/HooligansBot-Setup.zip` so browsers like Chrome and Edge don't block the download.
+There are two bugs causing this in `website/backend/src/`:
+1. Somewhere in the backend (`server.js`, `payments.js`, or `email.js`), there is either a fallback/override redirecting emails to `endrit.kryeziu006@gmail.com`, OR Resend is failing on non-owner emails and falling back to `endrit.kryeziu006@gmail.com`.
+2. In Paddle Billing v2, the `transaction.completed` webhook payload and `/transactions/{id}` response only contain `customer_id` (`ctm_...`) and do NOT always contain the customer's email string directly unless fetched from Paddle's `/customers/{customer_id}` endpoint (or `?include=customer`).
 
-2. Proper Download Headers & `.zip` Route (`website/backend/src/server.js`):
-- Ensure `/download/HooligansBot-Setup.exe` serves with `Content-Type: application/octet-stream`, `Content-Disposition: attachment; filename="HooligansBot-Setup.exe"`, and `X-Content-Type-Options: nosniff`.
-- Also support serving `/download/HooligansBot-Setup.zip` with `Content-Type: application/zip` and `Content-Disposition: attachment; filename="HooligansBot-Setup.zip"`.
+Please fix both issues now:
 
-3. Download Options & SmartScreen Bypass Callout (`website/frontend/src/App.jsx`):
-- On the `/success` page and in the "How It Works" install section, make the primary download button download `/download/HooligansBot-Setup.zip` (or offer both `.zip (Recommended - No Browser Block)` and direct `.exe`).
-- Right below the download button, add a clean callout box:
-  * **Windows SmartScreen / Browser Note:** Because HooligansBot is an independent Unity mod, your browser or Windows Defender may show an *"Unrecognized app"* prompt.
-  * **1.** If downloading the `.zip`, extract `HooligansBot-Setup.exe` and open it (or if downloading `.exe` directly, click **Keep** -> **Keep anyway** in your browser).
-  * **2.** When Windows SmartScreen appears, click **More info** -> **Run anyway** to launch setup.
+1. Fetch the Real Buyer Email from Paddle (`payments.js` / `server.js`):
+- Whenever resolving a Paddle transaction (in the webhook handler AND in `/api/checkout-status` / transaction lookup):
+  * Check `transaction.customer?.email || transaction.billing_details?.email || transaction.custom_data?.email`.
+  * If `transaction.customer_id` is present and we don't have the customer's email from Paddle yet, call Paddle's API `GET /customers/${transaction.customer_id}` (or request `GET /transactions/${transactionId}?include=customer`) using `PADDLE_API_KEY` to get the exact email address the user typed into the Paddle checkout form!
+  * Always prioritize the email typed into Paddle checkout over any default/fallback email.
 
-4. Build & Verify:
-- Run `npm test --workspace backend` and `npm run build --workspace frontend` with 0 errors.
+2. Remove Any Fallback to `endrit.kryeziu006@gmail.com`:
+- Search the entire codebase for `endrit.kryeziu006@gmail.com` (and any `RESEND` fallback that re-sends failed emails to the owner's address) and remove it.
+- Ensure that when `SMTP_USER` and `SMTP_PASS` are set in Railway, `nodemailer` (`smtp.gmail.com`) is the primary email sender so emails can be delivered to ANY customer email address worldwide (`gmail.com`, `hotmail.com`, `yahoo.com`, etc.) without Resend's domain restriction.
+
+3. Build & Verify:
+- Run `npm test --workspace backend` and `npm run build --workspace frontend` and confirm 0 errors.

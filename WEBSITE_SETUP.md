@@ -53,8 +53,10 @@ Copy `website/.env.example` to `website/.env` and set:
 | `PAYPAL_ENV` | Required when PayPal is enabled: `sandbox` or `live` |
 | `PAYPAL_CURRENCY` | PayPal currency when enabled (three-letter code; defaults to `USD`) |
 | `PAYPAL_PRICE_1M`, `PAYPAL_PRICE_6M`, `PAYPAL_PRICE_9M`, `PAYPAL_PRICE_12M` | Required when PayPal is enabled: positive one-time amounts matching the Paddle tiers |
-| `RESEND_API_KEY` | Resend API key used to send license keys and sign-in codes |
-| `EMAIL_FROM` | Verified sender, for example `HooligansBot <licenses@example.com>` |
+| `SMTP_USER`, `SMTP_PASS` | Optional primary Gmail SMTP sender; use a Google App Password, not your account password |
+| `SMTP_PORT` | Gmail SMTP port (`465` for implicit TLS, or `587` for STARTTLS; defaults to `465`) |
+| `RESEND_API_KEY` | Resend API key used when Gmail SMTP is not configured |
+| `EMAIL_FROM` | Sender address/name authorized by the configured SMTP account, or verified sender for Resend |
 | `JWT_SECRET` | At least 32 random characters; keep it private and identical across Node instances |
 
 Paddle prices are created in Paddle and used by Paddle.js as hosted checkout
