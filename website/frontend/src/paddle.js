@@ -102,8 +102,7 @@ export async function openPaddleCheckout(
       settings: {
         displayMode: 'overlay',
         variant: 'one-page',
-        theme: 'dark',
-        successUrl: `${window.location.origin}/success?provider=paddle&transaction_id={transaction_id}`
+        theme: 'dark'
       }
     });
   } catch (error) {

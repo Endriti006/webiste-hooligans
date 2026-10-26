@@ -104,8 +104,7 @@ test('Paddle checkout initializes once and opens each configured one-time price 
     assert.deepEqual(opens[0].settings, {
       displayMode: 'overlay',
       variant: 'one-page',
-      theme: 'dark',
-      successUrl: 'http://localhost:5173/success?provider=paddle&transaction_id={transaction_id}'
+      theme: 'dark'
     });
     assert.deepEqual(events, ['checkout.closed']);
     cancellationUnsubscribe();

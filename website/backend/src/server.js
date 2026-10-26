@@ -293,7 +293,7 @@ app.get('/api/checkout-status', (request, response, next) => {
     'checkout-status',
     request.ip || request.socket.remoteAddress || 'unknown',
     request.query?.transactionId || 'invalid',
-    { ipMax: 30, emailMax: 30, windowMs: 15 * 60 * 1000 }
+    { ipMax: 60, emailMax: 60, windowMs: 60 * 1000 }
   );
   if (!limits.allowed) {
     response.set('Retry-After', String(limits.retryAfterSeconds));

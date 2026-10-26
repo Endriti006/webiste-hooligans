@@ -40,7 +40,10 @@ async function api(path, options = {}) {
   }
   const result = await response.json();
   if (!response.ok) {
-    throw new Error(result.error || 'Something went wrong. Please try again.');
+    const error = new Error(result.error || 'Something went wrong. Please try again.');
+    error.status = response.status;
+    error.retryAfterSeconds = Number(response.headers.get('Retry-After')) || 0;
+    throw error;
   }
   return result;
 }
@@ -182,8 +185,7 @@ function LandingPage() {
         (event) => {
         if (event.name === 'checkout.completed') {
           const transactionId = event.data?.transaction_id
-            || event.data?.transactionId
-            || event.data?.id;
+            || event.data?.transactionId;
           navigate(transactionId
             ? `/success?provider=paddle&transactionId=${encodeURIComponent(transactionId)}`
             : '/success?provider=paddle');
@@ -335,8 +337,7 @@ function CheckoutPage() {
         (event) => {
           if (event.name === 'checkout.completed') {
             const transactionId = event.data?.transaction_id
-              || event.data?.transactionId
-              || event.data?.id;
+              || event.data?.transactionId;
             navigate(transactionId
               ? `/success?provider=paddle&transactionId=${encodeURIComponent(transactionId)}`
               : '/success?provider=paddle');
@@ -472,37 +473,62 @@ function SuccessPage() {
   const [checkout, setCheckout] = useState(null);
   const [error, setError] = useState('');
   const [copyMessage, setCopyMessage] = useState('');
+  const [pollingStopped, setPollingStopped] = useState(false);
+  const [manualRefreshing, setManualRefreshing] = useState(false);
+  const [refreshCooldownSeconds, setRefreshCooldownSeconds] = useState(0);
   const transactionId = searchParams.get('transactionId')
     || searchParams.get('transaction_id')
     || searchParams.get('token');
+  const validTransactionId = transactionId && /^[A-Za-z0-9_-]{1,128}$/.test(transactionId)
+    ? transactionId
+    : null;
 
   useEffect(() => {
-    if (!transactionId) return undefined;
+    if (!validTransactionId) return undefined;
     let active = true;
     let timeout;
-    let attempts = 0;
+    const startedAt = Date.now();
+    const maximumDurationMs = 2 * 60 * 1000;
+    setPollingStopped(false);
 
     async function checkStatus() {
-      attempts += 1;
+      const elapsedMs = Date.now() - startedAt;
+      if (elapsedMs >= maximumDurationMs) {
+        setPollingStopped(true);
+        return;
+      }
+
+      let nextDelayMs = elapsedMs < 15_000 ? 3_000 : 5_000;
       try {
         const result = await api(
-          `/api/checkout-status?transactionId=${encodeURIComponent(transactionId)}`
+          `/api/checkout-status?transactionId=${encodeURIComponent(validTransactionId)}`
         );
         if (!active) return;
+        setError('');
         if (result.status === 'completed') {
           setCheckout(result);
-          setError('');
           return;
         }
       } catch (statusError) {
         if (!active) return;
-        setError(statusError.message);
+        if (statusError.status === 429) {
+          nextDelayMs = Math.max(10_000, statusError.retryAfterSeconds * 1000);
+          setError(`Status checks are temporarily limited. We'll retry in ${Math.ceil(nextDelayMs / 1000)} seconds.`);
+        } else {
+          setError(statusError.message);
+        }
       }
 
-      if (attempts < 30 && active) {
-        timeout = window.setTimeout(checkStatus, 2000);
-      } else if (active) {
-        setError('Payment confirmation is taking longer than expected. Check your email or account for the key.');
+      if (active) {
+        const remainingMs = maximumDurationMs - (Date.now() - startedAt);
+        if (remainingMs <= 0) {
+          setPollingStopped(true);
+          return;
+        }
+        timeout = window.setTimeout(
+          checkStatus,
+          Math.min(nextDelayMs, remainingMs)
+        );
       }
     }
 
@@ -511,7 +537,40 @@ function SuccessPage() {
       active = false;
       window.clearTimeout(timeout);
     };
-  }, [transactionId]);
+  }, [validTransactionId]);
+
+  useEffect(() => {
+    if (refreshCooldownSeconds <= 0) return undefined;
+    const timeout = window.setTimeout(
+      () => setRefreshCooldownSeconds((remaining) => Math.max(0, remaining - 1)),
+      1000
+    );
+    return () => window.clearTimeout(timeout);
+  }, [refreshCooldownSeconds]);
+
+  async function refreshStatus() {
+    if (!validTransactionId || manualRefreshing || refreshCooldownSeconds > 0) return;
+    setManualRefreshing(true);
+    try {
+      const result = await api(
+        `/api/checkout-status?transactionId=${encodeURIComponent(validTransactionId)}`
+      );
+      if (result.status === 'completed') {
+        setCheckout(result);
+        setError('');
+      } else {
+        setError('Payment is still being confirmed. Please refresh again in a few seconds.');
+        setRefreshCooldownSeconds(3);
+      }
+    } catch (refreshError) {
+      setError(refreshError.message);
+      setRefreshCooldownSeconds(refreshError.status === 429
+        ? Math.max(10, refreshError.retryAfterSeconds)
+        : 3);
+    } finally {
+      setManualRefreshing(false);
+    }
+  }
 
   async function copyKey() {
     try {
@@ -583,10 +642,28 @@ function SuccessPage() {
           </ol>
         </section>
       )}
-      {!checkout && !transactionId && (
-        <p className="form-hint" role="status">If your key does not appear, check your email or sign in to your account.</p>
+      {!checkout && !validTransactionId && (
+        <p className="form-hint" role="status">
+          Payment completed. We&apos;re finalizing your license. If the key does not appear shortly, check your email or sign in to your account.
+        </p>
       )}
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {error && <p className={error.includes('temporarily limited') ? 'form-hint' : 'form-error'} role={error.includes('temporarily limited') ? 'status' : 'alert'}>{error}</p>}
+      {pollingStopped && !checkout && validTransactionId && (
+        <div className="status-refresh">
+          <p className="form-hint">We couldn&apos;t confirm the license automatically. You can check again manually.</p>
+          <button
+            className="button button-outline"
+            onClick={refreshStatus}
+            disabled={manualRefreshing || refreshCooldownSeconds > 0}
+          >
+            {manualRefreshing
+              ? 'Refreshing…'
+              : refreshCooldownSeconds > 0
+                ? `Refresh in ${refreshCooldownSeconds}s`
+                : 'Refresh Status'}
+          </button>
+        </div>
+      )}
       <div className="success-actions">
         <Link className="button button-outline" to="/account">Go to my account <span>↗</span></Link>
       </div>
