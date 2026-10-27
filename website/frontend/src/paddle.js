@@ -5,6 +5,7 @@ const tierIds = ['1m', '6m', '9m', '12m'];
 
 let paddleInitializationPromise;
 let paddleInitializationKey;
+let activePaddle;
 
 export function initializePaddle({ token, environment }) {
   if (!token || !['sandbox', 'production'].includes(environment)) {
@@ -37,14 +38,20 @@ export function initializePaddle({ token, environment }) {
     if (!paddle) {
       throw new Error('Paddle.js failed to initialize.');
     }
+    activePaddle = paddle;
     return paddle;
   }).catch((error) => {
     paddleInitializationPromise = null;
     paddleInitializationKey = null;
+    activePaddle = null;
     throw error;
   });
 
   return paddleInitializationPromise;
+}
+
+export function closePaddleCheckout() {
+  activePaddle?.Checkout?.close?.();
 }
 
 export async function getPaddlePricePreviews(config) {

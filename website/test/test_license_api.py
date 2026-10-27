@@ -166,7 +166,7 @@ def test_revoked_and_expired_keys_are_refused(
 def test_unknown_keys_are_generic_and_trigger_a_fifteen_minute_ip_lockout(license_service):
     _, client, _ = license_service
 
-    for _ in range(10):
+    for _ in range(5):
         response = client.post(
             "/api/activate", json={"key": "UNKNOWN-KEY", "hwid": "PC-A"}
         )
@@ -242,7 +242,7 @@ def test_unknown_key_lockout_uses_forwarded_ip_and_separates_clients(license_ser
         client_a = {"x-license-client-ip": "198.51.100.10"}
         client_b = {"x-license-client-ip": "198.51.100.20"}
 
-        for _ in range(10):
+        for _ in range(5):
             response = proxy_client.post(
                 "/api/activate",
                 json={"key": "UNKNOWN-KEY", "hwid": "PC-A"},

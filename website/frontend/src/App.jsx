@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
-import { getPaddlePricePreviews, openPaddleCheckout } from './paddle.js';
+import { closePaddleCheckout, getPaddlePricePreviews, openPaddleCheckout } from './paddle.js';
 import { normalizePaddlePaymentConfig } from './payment-config.js';
 
 const plans = [
@@ -46,6 +46,42 @@ async function api(path, options = {}) {
     throw error;
   }
   return result;
+}
+
+function finishPaddleCheckout(transactionId, navigate) {
+  if (!transactionId) {
+    window.setTimeout(() => {
+      try {
+        closePaddleCheckout();
+      } finally {
+        navigate('/success?provider=paddle');
+      }
+    }, 3000);
+    return;
+  }
+
+  const statusUrl = `/api/checkout-status?provider=paddle&transactionId=${encodeURIComponent(transactionId)}`;
+  void (async () => {
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline) {
+      try {
+        const status = await api(statusUrl);
+        if (status.status === 'completed') return;
+      } catch (error) {
+        console.error('Could not prefetch Paddle checkout status:', error);
+        return;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 500));
+    }
+  })();
+
+  window.setTimeout(() => {
+    try {
+      closePaddleCheckout();
+    } finally {
+      navigate(`/success?provider=paddle&transactionId=${encodeURIComponent(transactionId)}`);
+    }
+  }, 3000);
 }
 
 const sdkLoads = new Map();
@@ -199,9 +235,7 @@ function LandingPage() {
         if (event.name === 'checkout.completed') {
           const transactionId = event.data?.transaction_id
             || event.data?.transactionId;
-          navigate(transactionId
-            ? `/success?provider=paddle&transactionId=${encodeURIComponent(transactionId)}`
-            : '/success?provider=paddle');
+          finishPaddleCheckout(transactionId, navigate);
           } else if (event.name === 'checkout.closed') {
             setCheckoutMessage('Checkout closed. No payment was made.');
           } else if (
@@ -355,9 +389,7 @@ function CheckoutPage() {
           if (event.name === 'checkout.completed') {
             const transactionId = event.data?.transaction_id
               || event.data?.transactionId;
-            navigate(transactionId
-              ? `/success?provider=paddle&transactionId=${encodeURIComponent(transactionId)}`
-              : '/success?provider=paddle');
+            finishPaddleCheckout(transactionId, navigate);
           } else if (event.name === 'checkout.closed') {
             setError('Checkout was closed. No payment was made.');
             setBusy(false);
@@ -499,9 +531,13 @@ function SuccessPage() {
   const validTransactionId = transactionId && /^[A-Za-z0-9_-]{1,128}$/.test(transactionId)
     ? transactionId
     : null;
+  const provider = searchParams.get('provider') === 'paypal' ? 'paypal' : 'paddle';
+  const providerTransactionIdValid = provider === 'paddle'
+    ? Boolean(validTransactionId && /^txn_[a-z0-9]{20,35}$/i.test(validTransactionId))
+    : Boolean(validTransactionId && /^[A-Za-z0-9-]{5,64}$/.test(validTransactionId));
 
   useEffect(() => {
-    if (!validTransactionId) return undefined;
+    if (!providerTransactionIdValid) return undefined;
     let active = true;
     let timeout;
     const startedAt = Date.now();
@@ -518,7 +554,7 @@ function SuccessPage() {
       let nextDelayMs = elapsedMs < 15_000 ? 3_000 : 5_000;
       try {
         const result = await api(
-          `/api/checkout-status?transactionId=${encodeURIComponent(validTransactionId)}`
+          `/api/checkout-status?provider=${provider}&transactionId=${encodeURIComponent(validTransactionId)}`
         );
         if (!active) return;
         setError('');
@@ -554,7 +590,7 @@ function SuccessPage() {
       active = false;
       window.clearTimeout(timeout);
     };
-  }, [validTransactionId]);
+  }, [providerTransactionIdValid, provider, validTransactionId]);
 
   useEffect(() => {
     if (refreshCooldownSeconds <= 0) return undefined;
@@ -566,11 +602,11 @@ function SuccessPage() {
   }, [refreshCooldownSeconds]);
 
   async function refreshStatus() {
-    if (!validTransactionId || manualRefreshing || refreshCooldownSeconds > 0) return;
+    if (!providerTransactionIdValid || manualRefreshing || refreshCooldownSeconds > 0) return;
     setManualRefreshing(true);
     try {
       const result = await api(
-        `/api/checkout-status?transactionId=${encodeURIComponent(validTransactionId)}`
+        `/api/checkout-status?provider=${provider}&transactionId=${encodeURIComponent(validTransactionId)}`
       );
       if (result.status === 'completed') {
         setCheckout(result);
@@ -669,13 +705,13 @@ function SuccessPage() {
           </ol>
         </section>
       )}
-      {!checkout && !validTransactionId && (
+      {!checkout && !providerTransactionIdValid && (
         <p className="form-hint" role="status">
           Payment completed. We&apos;re finalizing your license. If the key does not appear shortly, check your email or sign in to your account.
         </p>
       )}
       {error && <p className={error.includes('temporarily limited') ? 'form-hint' : 'form-error'} role={error.includes('temporarily limited') ? 'status' : 'alert'}>{error}</p>}
-      {pollingStopped && !checkout && validTransactionId && (
+      {pollingStopped && !checkout && providerTransactionIdValid && (
         <div className="status-refresh">
           <p className="form-hint">We couldn&apos;t confirm the license automatically. You can check again manually.</p>
           <button

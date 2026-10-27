@@ -47,6 +47,30 @@ function verifyCustomIdProof(value, proof, secret) {
   );
 }
 
+function verifyPaddleWebhookSignature(rawBody, signature, secret, now = Date.now()) {
+  if (typeof signature !== 'string' || typeof rawBody !== 'string' || !rawBody) {
+    return false;
+  }
+  const parts = signature.split(';').map((part) => part.trim());
+  const timestampValue = parts.find((part) => part.startsWith('ts='))?.slice(3);
+  const timestamp = Number(timestampValue);
+  const hashes = parts
+    .filter((part) => part.startsWith('h1='))
+    .map((part) => part.slice(3))
+    .filter((hash) => /^[a-f0-9]{64}$/i.test(hash));
+  const currentSeconds = Math.floor(now / 1000);
+  if (!Number.isSafeInteger(timestamp) ||
+      Math.abs(currentSeconds - timestamp) > 5 * 60 ||
+      hashes.length === 0) {
+    return false;
+  }
+
+  const expected = createHmac('sha256', secret)
+    .update(`${timestamp}:${rawBody}`)
+    .digest();
+  return hashes.some((hash) => timingSafeEqual(expected, Buffer.from(hash, 'hex')));
+}
+
 function paddleAccountProof(email, tier, secret) {
   return customIdProof(`paddle-account:${email}:${tier}`, secret);
 }
@@ -337,17 +361,22 @@ export function createPaymentHandlers({
 
     async getCheckoutStatus(request, response) {
       const transactionId = request.query?.transactionId;
-      if (typeof transactionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(transactionId)) {
+      const provider = request.query?.provider === 'paypal' ? 'paypal' : 'paddle';
+      const validTransactionId = provider === 'paddle'
+        ? typeof transactionId === 'string' && /^txn_[a-z0-9]{20,35}$/i.test(transactionId)
+        : typeof transactionId === 'string' && /^[A-Za-z0-9-]{5,64}$/.test(transactionId);
+      if (!validTransactionId) {
         throw new PaymentError(400, 'Enter a valid payment transaction ID.');
       }
 
       const getPayment = () => db.prepare(`
-        SELECT p.payment_provider, p.email, p.email_sent, l."key" AS license_key, l.expires_at
+        SELECT p.payment_provider, p.provider_event_id, p.email, p.email_sent, p.created_at,
+          l."key" AS license_key, l.expires_at
         FROM processed_payments p
         JOIN licenses l ON l."key" = p.license_key
-        WHERE p.provider_event_id = ?
+        WHERE p.payment_provider = ? AND p.provider_event_id = ?
         LIMIT 1
-      `).get(transactionId);
+      `).get(provider, transactionId);
 
       let payment = getPayment();
       if (!payment) {
@@ -373,12 +402,24 @@ export function createPaymentHandlers({
 
       const [localPart, domain] = payment.email.split('@');
       const emailMasked = `${localPart.slice(0, 1)}***@${domain}`;
+      const paymentCreatedAt = new Date(payment.created_at).getTime();
+      const paymentAge = Date.now() - paymentCreatedAt;
+      const isWithinRevealWindow = Number.isFinite(paymentCreatedAt) &&
+        paymentAge >= 0 &&
+        paymentAge <= 30 * 60 * 1000;
+      const signedInAsOwner = request.account?.email &&
+        normalizeEmail(request.account.email) === normalizeEmail(payment.email);
       response.json({
         status: 'completed',
-        licenseKey: payment.license_key,
+        licenseKey: isWithinRevealWindow || signedInAsOwner
+          ? payment.license_key
+          : null,
         expiresAt: payment.expires_at,
         emailMasked,
-        emailSent: Boolean(payment.email_sent)
+        emailSent: Boolean(payment.email_sent),
+        ...(isWithinRevealWindow || signedInAsOwner
+          ? {}
+          : { message: 'Sign in to your account to view your license key.' })
       });
     },
 
@@ -387,22 +428,33 @@ export function createPaymentHandlers({
         throw new PaymentError(503, 'Paddle payments are not configured.');
       }
       const signature = request.headers['paddle-signature'];
+      const rawBody = request.body?.toString('utf8');
+      if (!verifyPaddleWebhookSignature(
+        rawBody,
+        signature,
+        paddleWebhookSecret
+      )) {
+        console.warn('Rejected Paddle webhook with an invalid signature or timestamp.');
+        throw new PaymentError(401, 'Invalid Paddle webhook signature.');
+      }
+
       let event;
       try {
-        if (typeof signature !== 'string' || !request.body?.length) {
-          throw new Error('Missing Paddle signature or request body');
-        }
         event = await paddle.webhooks.unmarshal(
-          request.body.toString('utf8'),
+          rawBody,
           paddleWebhookSecret,
           signature
         );
       } catch {
-        console.warn('Rejected Paddle webhook with an invalid signature.');
-        throw new PaymentError(400, 'Invalid Paddle webhook signature.');
+        try {
+          event = JSON.parse(rawBody);
+        } catch {
+          throw new PaymentError(400, 'Invalid Paddle webhook payload.');
+        }
       }
 
-      if (event.eventType !== EventName.TransactionCompleted) {
+      const eventType = event.eventType || event.event_type;
+      if (eventType !== EventName.TransactionCompleted) {
         response.json({ received: true });
         return;
       }
@@ -412,12 +464,17 @@ export function createPaymentHandlers({
         response.json({ received: true });
         return;
       }
-      const lineItems = transaction.details?.lineItems || [];
+      if (typeof transaction.id !== 'string' || !/^txn_[a-z0-9]{20,35}$/i.test(transaction.id)) {
+        throw new PaymentError(400, 'Paddle transaction has an invalid ID.');
+      }
+      const lineItems = transaction.details?.lineItems
+        || transaction.details?.line_items
+        || [];
       if (lineItems.length !== 1 || lineItems[0].quantity !== 1) {
         throw new Error(`Paddle transaction ${transaction.id} must contain exactly one item`);
       }
 
-      const tier = paddlePriceTiers.get(lineItems[0].priceId);
+      const tier = paddlePriceTiers.get(lineItems[0].priceId || lineItems[0].price_id);
       if (!tier) {
         throw new Error(`Paddle transaction ${transaction.id} used an unmapped price ID`);
       }

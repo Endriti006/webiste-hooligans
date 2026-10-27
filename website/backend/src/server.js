@@ -123,6 +123,11 @@ const paymentHandlers = createPaymentHandlers({
 const limiter = new InMemoryRateLimiter();
 const app = express();
 const sessionCookieName = 'hooligans_session';
+const allowedOrigins = new Set(
+  [appUrl, process.env.FRONTEND_URL]
+    .filter(Boolean)
+    .map((origin) => new URL(origin).origin)
+);
 const sessionOptions = {
   httpOnly: true,
   secure: process.env.NODE_ENV === 'production',
@@ -132,6 +137,38 @@ const sessionOptions = {
 };
 
 app.set('trust proxy', trustProxy);
+app.disable('x-powered-by');
+app.use((request, response, next) => {
+  response.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
+  });
+
+  const origin = request.get('origin');
+  if (origin && !allowedOrigins.has(origin)) {
+    response.status(403).json({ error: 'Request origin is not allowed.' });
+    return;
+  }
+  if (origin) {
+    response.set({
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Credentials': 'true',
+      'Vary': 'Origin'
+    });
+  }
+  if (request.method === 'OPTIONS') {
+    response.set({
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+      'Access-Control-Max-Age': '600'
+    });
+    response.status(204).end();
+    return;
+  }
+  next();
+});
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -144,6 +181,39 @@ function asyncHandler(handler) {
   return (request, response, next) => {
     Promise.resolve(handler(request, response, next)).catch(next);
   };
+}
+
+function rateLimitByIp(scope, maximum, windowMs) {
+  return (request, response, next) => {
+    const ip = request.ip || request.socket.remoteAddress || 'unknown';
+    const result = limiter.consume(`${scope}:ip:${ip}`, maximum, windowMs);
+    if (!result.allowed) {
+      response.set('Retry-After', String(result.retryAfterSeconds));
+      response.status(429).json({ error: 'Too many requests. Please try again later.' });
+      return;
+    }
+    next();
+  };
+}
+
+function attachAccountIfPresent(request, response, next) {
+  const token = request.cookies?.[sessionCookieName];
+  if (!token) {
+    next();
+    return;
+  }
+  try {
+    const payload = jwt.verify(token, jwtSecret, {
+      issuer: 'hooligansbot-website',
+      audience: 'hooligansbot-account'
+    });
+    if (typeof payload.email === 'string') {
+      request.account = { email: payload.email };
+    }
+  } catch {
+    response.clearCookie(sessionCookieName, sessionOptions);
+  }
+  next();
 }
 
 function authorize(request, response, next) {
@@ -255,8 +325,9 @@ function proxyLicenseRequest(request, response) {
 }
 
 app.post(
-  '/api/paddle-webhook',
-  express.raw({ type: 'application/json' }),
+  ['/api/paddle-webhook', '/api/webhooks/paddle'],
+  rateLimitByIp('paddle-webhook', 120, 60 * 1000),
+  express.raw({ type: 'application/json', limit: '256kb' }),
   asyncHandler(paymentHandlers.paddleWebhook)
 );
 
@@ -272,7 +343,7 @@ app.use((request, response, next) => {
   next();
 });
 
-app.use(express.json({ limit: '16kb' }));
+app.use(express.json({ limit: '8kb' }));
 app.use(cookieParser());
 
 function authorizePaddleCheckout(request, response, next) {
@@ -288,7 +359,7 @@ app.post(
   '/api/admin/create-test-key',
   createAdminTestKeyHandler({ db, limiter })
 );
-app.get('/api/checkout-status', (request, response, next) => {
+app.get('/api/checkout-status', attachAccountIfPresent, (request, response, next) => {
   const limits = checkLimits(
     limiter,
     'checkout-status',
@@ -309,16 +380,19 @@ app.get('/api/checkout-status', (request, response, next) => {
 });
 app.post(
   '/api/checkout/paddle',
+  rateLimitByIp('checkout-paddle', 20, 60 * 1000),
   authorizePaddleCheckout,
   asyncHandler(paymentHandlers.createPaddleCheckout)
 );
 app.post(
   '/api/paypal/create-order',
+  rateLimitByIp('checkout-paypal-create', 20, 60 * 1000),
   authorizeRenewal,
   asyncHandler(paymentHandlers.createPayPalOrder)
 );
 app.post(
   '/api/paypal/capture-order',
+  rateLimitByIp('checkout-paypal-capture', 20, 60 * 1000),
   asyncHandler(paymentHandlers.capturePayPalOrder)
 );
 
@@ -330,7 +404,7 @@ app.post('/api/account/request-login', asyncHandler(async (request, response) =>
     'request-login',
     request.ip || request.socket.remoteAddress || 'unknown',
     normalizedForLimit,
-    { ipMax: 10, emailMax: 3, windowMs: 60 * 60 * 1000 }
+    { ipMax: 5, emailMax: 5, windowMs: 15 * 60 * 1000 }
   );
   if (!limits.allowed) {
     response.set('Retry-After', String(limits.retryAfterSeconds));
@@ -373,7 +447,7 @@ app.post('/api/account/login', asyncHandler(async (request, response) => {
     'account-login',
     request.ip || request.socket.remoteAddress || 'unknown',
     normalizedForLimit,
-    { ipMax: 20, emailMax: 10, windowMs: 60 * 60 * 1000 }
+    { ipMax: 10, emailMax: 10, windowMs: 15 * 60 * 1000 }
   );
   if (!limits.allowed) {
     response.set('Retry-After', String(limits.retryAfterSeconds));
