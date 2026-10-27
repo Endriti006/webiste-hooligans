@@ -316,20 +316,21 @@ export function createPaymentHandlers({
       });
     },
 
-    getCheckoutStatus(request, response) {
+    async getCheckoutStatus(request, response) {
       const transactionId = request.query?.transactionId;
       if (typeof transactionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(transactionId)) {
         throw new PaymentError(400, 'Enter a valid payment transaction ID.');
       }
 
-      const payment = db.prepare(`
-        SELECT p.email, p.email_sent, l."key" AS license_key, l.expires_at
+      const getPayment = () => db.prepare(`
+        SELECT p.payment_provider, p.email, p.email_sent, l."key" AS license_key, l.expires_at
         FROM processed_payments p
         JOIN licenses l ON l."key" = p.license_key
         WHERE p.provider_event_id = ?
         LIMIT 1
       `).get(transactionId);
 
+      let payment = getPayment();
       if (!payment) {
         response.json({
           status: 'pending',
@@ -339,6 +340,16 @@ export function createPaymentHandlers({
           emailSent: false
         });
         return;
+      }
+
+      if (!payment.email_sent) {
+        await deliverPaymentEmail(
+          db,
+          sendEmail,
+          payment.payment_provider,
+          transactionId
+        );
+        payment = getPayment();
       }
 
       const [localPart, domain] = payment.email.split('@');

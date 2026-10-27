@@ -120,11 +120,7 @@ async function paymentFixture(context, {
     handlers.getPaymentConfig(request, response);
   });
   app.get('/api/checkout-status', (request, response, next) => {
-    try {
-      handlers.getCheckoutStatus(request, response);
-    } catch (error) {
-      next(error);
-    }
+    handlers.getCheckoutStatus(request, response).catch(next);
   });
   app.post('/api/checkout/paddle', (request, response, next) => {
     handlers.createPaddleCheckout(request, response).catch(next);
@@ -373,7 +369,7 @@ test('Paddle rejects an invalid webhook signature without creating a license', a
   assert.equal(fixture.emails.length, 0);
 });
 
-test('Paddle keeps the license when email delivery fails and retries on a duplicate webhook', async (context) => {
+test('checkout status retries failed license email delivery without issuing another key', async (context) => {
   let attempts = 0;
   const fixture = await paymentFixture(context, {
     paddleEvent: paddleEvent(),
@@ -401,7 +397,7 @@ test('Paddle keeps the license when email delivery fails and retries on a duplic
   assert.equal(status.status, 'completed');
   assert.equal(status.licenseKey, fixture.db.prepare('SELECT "key" FROM licenses').get().key);
   assert.equal(status.emailMasked, 'b***@example.com');
-  assert.equal(status.emailSent, false);
+  assert.equal(status.emailSent, true);
 
   assert.equal((await fixture.request('/api/paddle-webhook', request)).status, 200);
   assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 1);

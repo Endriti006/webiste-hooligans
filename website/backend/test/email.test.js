@@ -10,11 +10,12 @@ test('email sender uses configured Gmail SMTP for arbitrary customer recipients'
     'HooligansBot <support@example.com>',
     {
       smtpUser: 'sender@gmail.com',
-      smtpPass: 'smtp-app-password',
+      smtpPass: 'smtp app-pass word',
       smtpPort: '587',
       createSmtpTransport: (options) => {
         transportOptions = options;
         return {
+          verify: async () => true,
           sendMail: async (message) => {
             sentMessage = message;
             return { messageId: 'smtp-message-id' };
@@ -35,11 +36,27 @@ test('email sender uses configured Gmail SMTP for arbitrary customer recipients'
     host: 'smtp.gmail.com',
     port: 587,
     secure: false,
-    auth: { user: 'sender@gmail.com', pass: 'smtp-app-password' }
+    family: 4,
+    auth: { user: 'sender@gmail.com', pass: 'smtpapp-password' }
   });
   assert.equal(sentMessage.to, 'customer@hotmail.com');
-  assert.equal(sentMessage.from, 'HooligansBot <support@example.com>');
+  assert.equal(sentMessage.from, 'HooligansBot <sender@gmail.com>');
   assert.equal(result.messageId, 'smtp-message-id');
+});
+
+test('email sender verifies the configured SMTP connection', async () => {
+  let verifyCalls = 0;
+  const sendEmail = createEmailSender(undefined, undefined, {
+    smtpUser: 'sender@gmail.com',
+    smtpPass: 'app-password',
+    createSmtpTransport: () => ({
+      verify: async () => { verifyCalls += 1; },
+      sendMail: async () => ({})
+    })
+  });
+
+  assert.equal(await sendEmail.verify(), true);
+  assert.equal(verifyCalls, 1);
 });
 
 test('email sender rejects partial SMTP configuration instead of silently falling back', async () => {

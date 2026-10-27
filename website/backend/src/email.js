@@ -24,40 +24,69 @@ export function createEmailSender(
   let resend;
   let smtp;
 
-  return async function sendEmail({ to, subject, text, html }) {
-    const configuredFrom = from?.trim() || smtpUser;
-    const hasSmtpUser = Boolean(smtpUser);
-    const hasSmtpPass = Boolean(smtpPass);
-    if (hasSmtpUser !== hasSmtpPass) {
+  function getSmtpTransport() {
+    const user = smtpUser?.trim() || '';
+    const password = typeof smtpPass === 'string'
+      ? smtpPass.replace(/\s+/g, '')
+      : '';
+    if (!user || !password) {
       throw new Error('SMTP delivery requires both SMTP_USER and SMTP_PASS.');
     }
 
-    if (hasSmtpUser) {
-      const port = smtpPort === undefined || smtpPort === ''
-        ? 465
-        : Number(smtpPort);
-      if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        throw new Error('SMTP_PORT must be a valid TCP port.');
+    const port = Number(smtpPort || 465);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error('SMTP_PORT must be a valid TCP port.');
+    }
+
+    smtp ||= createSmtpTransport({
+      host: 'smtp.gmail.com',
+      port,
+      secure: port === 465,
+      family: 4,
+      auth: { user, pass: password }
+    });
+    return { transport: smtp, user };
+  }
+
+  const sendEmail = async function sendEmail({ to, subject, text, html }) {
+    const user = smtpUser?.trim() || '';
+    const password = typeof smtpPass === 'string'
+      ? smtpPass.replace(/\s+/g, '')
+      : '';
+    if (user || password) {
+      const { transport } = getSmtpTransport();
+      const isLicenseEmail = subject.startsWith('Your HooligansBot license');
+      console.log(
+        isLicenseEmail ? '[Mailer] Sending license email to:' : '[Mailer] Sending email to:',
+        to
+      );
+      try {
+        return await transport.sendMail({
+          from: `HooligansBot <${user}>`,
+          to,
+          subject,
+          text,
+          html
+        });
+      } catch (error) {
+        console.error('[Mailer] SMTP Error:', error);
+        throw error;
       }
-      if (!configuredFrom) {
-        throw new Error('Email delivery is not configured. Set EMAIL_FROM or SMTP_USER.');
-      }
-      smtp ||= createSmtpTransport({
-        host: 'smtp.gmail.com',
-        port,
-        secure: port === 465,
-        auth: { user: smtpUser, pass: smtpPass }
-      });
-      return smtp.sendMail({ from: configuredFrom, to, subject, text, html });
     }
 
     const configuredApiKey = apiKey?.trim();
+    const configuredFrom = from?.trim();
     if (!configuredApiKey || !configuredFrom) {
       throw new Error(
         'Email delivery is not configured. Set SMTP_USER and SMTP_PASS or RESEND_API_KEY and EMAIL_FROM.'
       );
     }
 
+    const isLicenseEmail = subject.startsWith('Your HooligansBot license');
+    console.log(
+      isLicenseEmail ? '[Mailer] Sending license email to:' : '[Mailer] Sending email to:',
+      to
+    );
     resend ||= new Resend(configuredApiKey);
     const { data, error } = await resend.emails.send({
       from: configuredFrom,
@@ -73,6 +102,26 @@ export function createEmailSender(
 
     return data;
   };
+  sendEmail.verify = async () => {
+    const user = smtpUser?.trim() || '';
+    const password = typeof smtpPass === 'string'
+      ? smtpPass.replace(/\s+/g, '')
+      : '';
+    if (!user && !password) {
+      return false;
+    }
+
+    try {
+      const { transport } = getSmtpTransport();
+      await transport.verify();
+      console.log('[Mailer] SMTP connection verified ready');
+      return true;
+    } catch (error) {
+      console.error('[Mailer] SMTP Error:', error);
+      return false;
+    }
+  };
+  return sendEmail;
 }
 
 export function licenseEmail(key, isRenewal) {

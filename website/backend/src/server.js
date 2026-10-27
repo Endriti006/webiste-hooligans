@@ -102,6 +102,7 @@ const paypalOrders = paypalConfiguration.enabled
   : null;
 const db = openLicenseDatabase(resolve(websiteRoot, databasePath));
 const sendEmail = createEmailSender();
+void sendEmail.verify();
 const paymentHandlers = createPaymentHandlers({
   db,
   sendEmail,
@@ -301,7 +302,7 @@ app.get('/api/checkout-status', (request, response, next) => {
     return;
   }
   try {
-    paymentHandlers.getCheckoutStatus(request, response);
+    paymentHandlers.getCheckoutStatus(request, response).catch(next);
   } catch (error) {
     next(error);
   }
