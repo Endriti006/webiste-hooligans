@@ -20,6 +20,7 @@ import {
   referencesMatch
 } from './license.js';
 import { checkLimits, InMemoryRateLimiter } from './rate-limit.js';
+import { createApiOriginMiddleware } from './request-security.js';
 import { createPaymentHandlers, PaymentError } from './payments.js';
 import { createLicenseProxyHeaders } from './license-proxy.js';
 
@@ -42,7 +43,7 @@ const jwtSecret = requiredEnvironment('JWT_SECRET');
 const databasePath = requiredEnvironment('LICENSE_DB_PATH');
 const appUrl = (process.env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
 const port = Number(process.env.PORT || 3000);
-const trustProxy = Number(process.env.TRUST_PROXY || 0);
+const trustProxy = Number(process.env.TRUST_PROXY || 1);
 
 if (jwtSecret.length < 32) {
   throw new Error('JWT_SECRET must be at least 32 characters long');
@@ -123,11 +124,6 @@ const paymentHandlers = createPaymentHandlers({
 const limiter = new InMemoryRateLimiter();
 const app = express();
 const sessionCookieName = 'hooligans_session';
-const allowedOrigins = new Set(
-  [appUrl, process.env.FRONTEND_URL]
-    .filter(Boolean)
-    .map((origin) => new URL(origin).origin)
-);
 const sessionOptions = {
   httpOnly: true,
   secure: process.env.NODE_ENV === 'production',
@@ -145,30 +141,16 @@ app.use((request, response, next) => {
     'Referrer-Policy': 'no-referrer',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
   });
-
-  const origin = request.get('origin');
-  if (origin && !allowedOrigins.has(origin)) {
-    response.status(403).json({ error: 'Request origin is not allowed.' });
-    return;
-  }
-  if (origin) {
-    response.set({
-      'Access-Control-Allow-Origin': origin,
-      'Access-Control-Allow-Credentials': 'true',
-      'Vary': 'Origin'
-    });
-  }
-  if (request.method === 'OPTIONS') {
-    response.set({
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
-      'Access-Control-Max-Age': '600'
-    });
-    response.status(204).end();
-    return;
-  }
   next();
 });
+const frontendBuild = resolve(websiteRoot, 'frontend/dist');
+if (existsSync(frontendBuild)) {
+  app.use(express.static(frontendBuild));
+}
+app.use(createApiOriginMiddleware({
+  allowedOrigins: [appUrl, process.env.FRONTEND_URL].filter(Boolean),
+  railwayPublicDomain: process.env.RAILWAY_PUBLIC_DOMAIN
+}));
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -570,7 +552,6 @@ app.post('/api/account/reset-hwid', authorize, (request, response) => {
   response.json({ message: 'The hardware binding was cleared. You can now activate this key on the new PC.' });
 });
 
-const frontendBuild = resolve(websiteRoot, 'frontend/dist');
 function serveInstaller(filename, contentType) {
   return (request, response, next) => {
     if (filename === 'HooligansBot-Setup.exe') {
@@ -611,7 +592,6 @@ app.get('/download/HooligansBot-Setup.zip', serveInstaller(
   'application/zip'
 ));
 if (existsSync(frontendBuild)) {
-  app.use(express.static(frontendBuild));
   app.get('*', (request, response, next) => {
     if (request.path === '/api' || request.path.startsWith('/api/')) {
       next();
