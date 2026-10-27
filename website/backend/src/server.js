@@ -23,6 +23,7 @@ import { checkLimits, InMemoryRateLimiter } from './rate-limit.js';
 import { createApiOriginMiddleware } from './request-security.js';
 import { createPaymentHandlers, PaymentError } from './payments.js';
 import { createLicenseProxyHeaders } from './license-proxy.js';
+import { AdminError, createAdminHandlers } from './admin.js';
 
 const websiteRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 loadEnvironment({ path: resolve(websiteRoot, '.env') });
@@ -122,6 +123,7 @@ const paymentHandlers = createPaymentHandlers({
   appUrl
 });
 const limiter = new InMemoryRateLimiter();
+const adminHandlers = createAdminHandlers({ db, limiter, paddle });
 const app = express();
 const sessionCookieName = 'hooligans_session';
 const sessionOptions = {
@@ -340,6 +342,31 @@ app.get('/api/payment-config', paymentHandlers.getPaymentConfig);
 app.post(
   '/api/admin/create-test-key',
   createAdminTestKeyHandler({ db, limiter })
+);
+app.post('/api/admin/session', asyncHandler(adminHandlers.login));
+app.post('/api/admin/licenses', adminHandlers.authorize, (request, response, next) => {
+  try {
+    adminHandlers.createLicense(request, response);
+  } catch (error) {
+    next(error);
+  }
+});
+app.get('/api/admin/licenses', adminHandlers.authorize, adminHandlers.listLicenses);
+app.post(
+  '/api/admin/licenses/:key/reset-hwid',
+  adminHandlers.authorize,
+  (request, response, next) => {
+    try {
+      adminHandlers.resetHwid(request, response);
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+app.post(
+  '/api/admin/test-checkout',
+  adminHandlers.authorize,
+  asyncHandler(adminHandlers.createTestCheckout)
 );
 app.get('/api/checkout-status', attachAccountIfPresent, (request, response, next) => {
   const limits = checkLimits(
@@ -607,7 +634,7 @@ app.use((error, request, response, next) => {
     return;
   }
 
-  if (error instanceof HttpError || error instanceof PaymentError) {
+  if (error instanceof HttpError || error instanceof PaymentError || error instanceof AdminError) {
     response.status(error.status).json({ error: error.message });
     return;
   }

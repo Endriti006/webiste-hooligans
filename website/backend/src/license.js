@@ -44,7 +44,7 @@ export function createTestLicense(db, { days = 1, note = 'admin-1day-test' } = {
   return { licenseKey, expiresAt, days: cappedDays, note };
 }
 
-function adminSecretsMatch(configured, candidate) {
+export function adminSecretsMatch(configured, candidate) {
   if (typeof configured !== 'string' || !configured || typeof candidate !== 'string') {
     return false;
   }

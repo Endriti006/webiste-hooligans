@@ -33,7 +33,7 @@ test('Paddle checkout initializes once and opens each configured one-time price 
   };
 
   try {
-    const { getPaddlePricePreviews, openPaddleCheckout } = await import(
+    const { getPaddlePricePreviews, openPaddleCheckout, openPaddleTransaction } = await import(
       `../../frontend/src/paddle.js?test=${Date.now()}`
     );
     const { normalizePaddlePaymentConfig } = await import(
@@ -78,6 +78,18 @@ test('Paddle checkout initializes once and opens each configured one-time price 
       (event) => events.push(event.name)
     );
     paddleEventCallback({ name: 'checkout.closed' });
+    const transactionUnsubscribe = await openPaddleTransaction(
+      config,
+      {
+        transactionId: 'txn_12345678901234567890',
+        customerEmail: 'buyer@example.com'
+      },
+      (event) => events.push(event.name)
+    );
+    paddleEventCallback({
+      name: 'checkout.completed',
+      data: { transaction_id: 'txn_12345678901234567890' }
+    });
 
     assert.equal(initializeCount, 1);
     assert.deepEqual(environments, ['sandbox']);
@@ -96,7 +108,7 @@ test('Paddle checkout initializes once and opens each configured one-time price 
       ]
     );
     assert.deepEqual(
-      opens.map(({ items }) => items),
+      opens.slice(0, 5).map(({ items }) => items),
       [...prices, ['1m', prices[0][1]]].map(([, priceId]) => [{ priceId, quantity: 1 }])
     );
     assert.deepEqual(opens.slice(0, 4).map(({ customData }) => customData.tier), prices.map(([tier]) => tier));
@@ -106,8 +118,11 @@ test('Paddle checkout initializes once and opens each configured one-time price 
       variant: 'one-page',
       theme: 'dark'
     });
-    assert.deepEqual(events, ['checkout.closed']);
+    assert.equal(opens.at(-1).transactionId, 'txn_12345678901234567890');
+    assert.deepEqual(opens.at(-1).customer, { email: 'buyer@example.com' });
+    assert.deepEqual(events, ['checkout.closed', 'checkout.completed']);
     cancellationUnsubscribe();
+    transactionUnsubscribe();
   } finally {
     if (originalWindow === undefined) {
       delete globalThis.window;

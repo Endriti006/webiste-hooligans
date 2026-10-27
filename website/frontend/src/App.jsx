@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, NavLink, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
-import { closePaddleCheckout, getPaddlePricePreviews, openPaddleCheckout } from './paddle.js';
+import { Link, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { closePaddleCheckout, getPaddlePricePreviews, openPaddleCheckout, openPaddleTransaction } from './paddle.js';
 import { normalizePaddlePaymentConfig } from './payment-config.js';
 
 const plans = [
@@ -824,6 +824,248 @@ function AdminTestPage() {
   );
 }
 
+function AdminPage() {
+  const navigate = useNavigate();
+  const [secret, setSecret] = useState('');
+  const [authenticated, setAuthenticated] = useState(false);
+  const [days, setDays] = useState('30');
+  const [customDays, setCustomDays] = useState('30');
+  const [email, setEmail] = useState('');
+  const [note, setNote] = useState('');
+  const [license, setLicense] = useState(null);
+  const [licenses, setLicenses] = useState([]);
+  const [paymentConfig, setPaymentConfig] = useState(null);
+  const [testEmail, setTestEmail] = useState('');
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function adminApi(path, options = {}) {
+    return api(path, {
+      ...options,
+      headers: {
+        ...options.headers,
+        'x-admin-secret': secret
+      }
+    });
+  }
+
+  async function loadDashboard() {
+    const [licenseResult, config] = await Promise.all([
+      adminApi('/api/admin/licenses'),
+      api('/api/payment-config')
+    ]);
+    setLicenses(licenseResult.licenses);
+    setPaymentConfig(config);
+  }
+
+  async function login(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      await api('/api/admin/session', {
+        method: 'POST',
+        body: JSON.stringify({ secret })
+      });
+      setAuthenticated(true);
+      const [licenseResult, config] = await Promise.all([
+        api('/api/admin/licenses', { headers: { 'x-admin-secret': secret } }),
+        api('/api/payment-config')
+      ]);
+      setLicenses(licenseResult.licenses);
+      setPaymentConfig(config);
+    } catch (requestError) {
+      setAuthenticated(false);
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function generateLicense(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    setMessage('');
+    setLicense(null);
+    try {
+      const result = await adminApi('/api/admin/licenses', {
+        method: 'POST',
+        body: JSON.stringify({
+          days: Number(days === 'custom' ? customDays : days),
+          email,
+          note
+        })
+      });
+      setLicense(result);
+      setMessage('License key created.');
+      await loadDashboard();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resetHwid(key) {
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      await adminApi(`/api/admin/licenses/${encodeURIComponent(key)}/reset-hwid`, {
+        method: 'POST'
+      });
+      setMessage(`Hardware binding reset for ${key}.`);
+      await loadDashboard();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function startTestPayment(event) {
+    event.preventDefault();
+    if (!window.confirm(
+      'Paddle will charge €1.00 if this site is configured for production. Continue?'
+    )) return;
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const result = await adminApi('/api/admin/test-checkout', {
+        method: 'POST',
+        body: JSON.stringify({ email: testEmail })
+      });
+      await openPaddleTransaction(
+        normalizePaddlePaymentConfig(paymentConfig),
+        { transactionId: result.transactionId, customerEmail: result.email },
+        (eventData) => {
+          if (eventData.name === 'checkout.completed') {
+            const transactionId = eventData.data?.transaction_id
+              || eventData.data?.transactionId
+              || result.transactionId;
+            finishPaddleCheckout(transactionId, navigate);
+          }
+        }
+      );
+      setMessage(`Checkout opened in ${result.environment} mode.`);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyLicenseKey(key) {
+    try {
+      await navigator.clipboard.writeText(key);
+      setMessage('Key copied to clipboard.');
+    } catch (copyError) {
+      console.error('Could not copy the license key:', copyError);
+      setMessage('Copy failed. Select the key above and copy it manually.');
+    }
+  }
+
+  if (!authenticated) {
+    return (
+      <main className="narrow-page admin-test-page">
+        <div className="eyebrow">PRIVATE ADMIN</div>
+        <h1>Admin Login</h1>
+        <p className="muted">Sign in with the configured ADMIN_SECRET token.</p>
+        <form className="admin-test-card" onSubmit={login}>
+          <label htmlFor="admin-login-secret">Admin secret / token</label>
+          <input
+            id="admin-login-secret"
+            type="password"
+            autoComplete="current-password"
+            required
+            value={secret}
+            onChange={(event) => setSecret(event.target.value)}
+          />
+          <button className="button button-primary button-full" disabled={busy}>
+            {busy ? 'Signing in…' : 'Sign in'}
+          </button>
+        </form>
+        {error && <p className="form-error" role="alert">{error}</p>}
+      </main>
+    );
+  }
+
+  return (
+    <main className="narrow-page admin-test-page">
+      <div className="eyebrow">PRIVATE ADMIN DASHBOARD</div>
+      <h1>Admin Panel</h1>
+      <button className="text-link" onClick={() => {
+        setAuthenticated(false);
+        setSecret('');
+      }}>Sign out</button>
+      <form className="admin-test-card" onSubmit={generateLicense}>
+        <h2>Create License Key</h2>
+        <label htmlFor="admin-license-duration">Duration</label>
+        <select id="admin-license-duration" value={days} onChange={(event) => setDays(event.target.value)}>
+          <option value="30">1 Month</option>
+          <option value="180">6 Months</option>
+          <option value="270">9 Months</option>
+          <option value="365">1 Year</option>
+          <option value="custom">Custom days</option>
+        </select>
+        {days === 'custom' && (
+          <>
+            <label htmlFor="admin-custom-days">Custom duration (1–3650 days)</label>
+            <input id="admin-custom-days" type="number" min="1" max="3650" required value={customDays} onChange={(event) => setCustomDays(event.target.value)} />
+          </>
+        )}
+        <label htmlFor="admin-license-email">Email <span>(optional)</span></label>
+        <input id="admin-license-email" type="email" maxLength="254" value={email} onChange={(event) => setEmail(event.target.value)} />
+        <label htmlFor="admin-license-note">Note <span>(optional)</span></label>
+        <input id="admin-license-note" type="text" maxLength="120" value={note} onChange={(event) => setNote(event.target.value)} />
+        <button className="button button-primary button-full" disabled={busy}>
+          {busy ? 'Working…' : 'Generate Key'}
+        </button>
+      </form>
+      {license && (
+        <section className="admin-test-result" aria-label="Generated license key">
+          <div className="eyebrow">LICENSE KEY CREATED</div>
+          <code>{license.licenseKey}</code>
+          <p>Expires <time dateTime={license.expiresAt}>{new Date(license.expiresAt).toLocaleString()}</time></p>
+          <button className="button button-outline" onClick={() => copyLicenseKey(license.licenseKey)}>Copy Key</button>
+        </section>
+      )}
+      <form className="admin-test-card" onSubmit={startTestPayment}>
+        <h2>Test €1.00 Payment (Paddle Checkout)</h2>
+        <p className="form-hint">
+          Mode: {paymentConfig?.paddleEnvironment || 'Paddle unavailable'}.
+          A completed checkout creates a one-day test key and sends the normal license email.
+        </p>
+        <label htmlFor="admin-payment-email">Checkout email</label>
+        <input id="admin-payment-email" type="email" maxLength="254" required value={testEmail} onChange={(event) => setTestEmail(event.target.value)} />
+        <button className="button button-primary button-full" disabled={busy || !paymentConfig?.paddleEnabled}>
+          {busy ? 'Opening checkout…' : 'Test €1.00 Live Payment'}
+        </button>
+      </form>
+      <section className="admin-test-card admin-license-list" aria-label="Existing licenses">
+        <h2>Existing Keys / Reset HWID</h2>
+        {licenses.length === 0 && <p className="form-hint">No licenses found.</p>}
+        {licenses.map((row) => (
+          <article className="admin-license-row" key={row.key}>
+            <code>{row.key}</code>
+            <p>{row.email || 'No email'} · {row.status} · expires {new Date(row.expires_at).toLocaleDateString()}</p>
+            <p>PC: {row.hwid || 'Not activated'} · {row.activation_count} activations · {row.note || 'No note'}</p>
+            <div className="admin-license-actions">
+              <button className="button button-outline" onClick={() => copyLicenseKey(row.key)}>Copy Key</button>
+              <button className="button button-outline" disabled={busy || !row.hwid} onClick={() => resetHwid(row.key)}>Reset HWID</button>
+            </div>
+          </article>
+        ))}
+      </section>
+      {message && <p className="form-hint" role="status">{message}</p>}
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </main>
+  );
+}
+
 function AccountPage() {
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
@@ -1086,10 +1328,14 @@ function LegalPage({ policy }) {
 }
 
 export default function App() {
+  const location = useLocation();
+  const isAdminPath = location.pathname.startsWith('/admin');
   return (
     <div className="app-shell">
-      <Header />
+      {!isAdminPath && <Header />}
       <Routes>
+        <Route path="/admin" element={<AdminPage />} />
+        <Route path="/admin/*" element={<AdminPage />} />
         <Route path="/" element={<LandingPage />} />
         <Route path="/checkout" element={<CheckoutPage />} />
         <Route path="/welcome" element={<SuccessPage />} />
@@ -1102,7 +1348,7 @@ export default function App() {
         <Route path="/refund" element={<LegalPage policy={legalPolicies['/refund']} />} />
         <Route path="*" element={<LandingPage />} />
       </Routes>
-      <Footer />
+      {!isAdminPath && <Footer />}
     </div>
   );
 }

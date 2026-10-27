@@ -11,6 +11,7 @@ import {
   TIERS
 } from './license.js';
 import { licenseEmail } from './email.js';
+import { isAdminTestCheckout } from './admin-test-checkout.js';
 
 export class PaymentError extends Error {
   constructor(status, message) {
@@ -156,13 +157,18 @@ function createAndEmailLicense({ db, sendEmail, jwtSecret }) {
     providerEventId,
     tier,
     email,
-    licenseRef = null
+    licenseRef = null,
+    durationDays = TIERS[tier]?.days,
+    note = 'Purchased via website'
   }) {
     const normalizedEmail = normalizeEmail(email);
     if (!normalizedEmail) {
       throw new Error(`The completed ${provider} payment did not provide a valid customer email`);
     }
-    if (!Object.hasOwn(TIERS, tier)) {
+    if (!Object.hasOwn(TIERS, tier) ||
+        !Number.isInteger(durationDays) ||
+        durationDays < 1 ||
+        durationDays > 3650) {
       throw new Error(`The completed ${provider} payment used an invalid tier`);
     }
     if (typeof providerEventId !== 'string' || !providerEventId) {
@@ -210,13 +216,13 @@ function createAndEmailLicense({ db, sendEmail, jwtSecret }) {
         `).run(expiresAt, provider, providerEventId, key, normalizedEmail);
       } else {
         key = generateLicenseKey();
-        expiresAt = addDays(now, TIERS[tier].days).toISOString();
+        expiresAt = addDays(now, durationDays).toISOString();
         db.prepare(`
           INSERT INTO licenses (
             "key", hwid, status, expires_at, created_at, activated_at,
             last_seen_at, activation_count, note, email, payment_provider, provider_event_id
           ) VALUES (?, NULL, 'active', ?, ?, NULL, NULL, 0, ?, ?, ?, ?)
-        `).run(key, expiresAt, timestamp, 'Purchased via website', normalizedEmail, provider, providerEventId);
+        `).run(key, expiresAt, timestamp, note, normalizedEmail, provider, providerEventId);
       }
 
       db.prepare(`
@@ -474,7 +480,11 @@ export function createPaymentHandlers({
         throw new Error(`Paddle transaction ${transaction.id} must contain exactly one item`);
       }
 
-      const tier = paddlePriceTiers.get(lineItems[0].priceId || lineItems[0].price_id);
+      const customData = transaction.customData || transaction.custom_data || {};
+      const isAdminTest = isAdminTestCheckout(customData, jwtSecret);
+      const tier = isAdminTest
+        ? '1m'
+        : paddlePriceTiers.get(lineItems[0].priceId || lineItems[0].price_id);
       if (!tier) {
         throw new Error(`Paddle transaction ${transaction.id} used an unmapped price ID`);
       }
@@ -484,7 +494,6 @@ export function createPaymentHandlers({
         throw new Error(`Paddle transaction ${transaction.id} did not provide a valid customer email`);
       }
 
-      const customData = transaction.customData || transaction.custom_data || {};
       let licenseRef = null;
       let licenseEmailAddress = customerEmail;
       if (customData.account_email !== undefined || customData.account_proof !== undefined) {
@@ -518,7 +527,10 @@ export function createPaymentHandlers({
         providerEventId: transaction.id,
         tier,
         email: licenseEmailAddress,
-        licenseRef
+        licenseRef,
+        ...(isAdminTest
+          ? { durationDays: 1, note: 'Admin €1 Paddle checkout test' }
+          : {})
       });
       response.json({ received: true });
     },

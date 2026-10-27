@@ -292,6 +292,16 @@ h1, h2, h3 { font-family: 'Space Grotesk', sans-serif; }
 .admin-test-result code { overflow-wrap: anywhere; color: var(--text); font: 600 clamp(14px, 3.2vw, 20px) 'DM Mono', monospace; letter-spacing: .035em; }
 .admin-test-result p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
 .admin-test-result .button { justify-self: start; }
+.admin-test-page { padding-block: 36px 72px; }
+.admin-test-page > h1 { margin: 12px 0 8px; font-size: clamp(36px, 5vw, 52px); }
+.admin-test-card h2 { margin: 0; font-size: 20px; }
+.admin-test-card .form-hint { margin: 0; line-height: 1.7; }
+.admin-license-list { max-width: none; }
+.admin-license-row { display: grid; gap: 7px; padding: 14px 0; border-top: 1px solid var(--line); }
+.admin-license-row code { overflow-wrap: anywhere; color: var(--text); font: 500 13px 'DM Mono', monospace; }
+.admin-license-row p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.admin-license-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 5px; }
+.admin-license-actions .button { min-height: 38px; font-size: 12px; }
 
 @media (max-width: 560px) {
   .footer-links { gap: 12px; font-size: 10px; }

@@ -119,3 +119,37 @@ export async function openPaddleCheckout(
 
   return unsubscribe;
 }
+
+export async function openPaddleTransaction(
+  config,
+  { transactionId, customerEmail },
+  eventHandler
+) {
+  const paddle = await initializePaddle(config);
+  let unsubscribe = () => {};
+  if (eventHandler) {
+    unsubscribe = addPaddleEventListener((event) => {
+      eventHandler(event);
+      if (['checkout.closed', 'checkout.completed', 'checkout.error'].includes(event.name)) {
+        unsubscribe();
+      }
+    });
+  }
+
+  try {
+    paddle.Checkout.open({
+      transactionId,
+      ...(customerEmail ? { customer: { email: customerEmail } } : {}),
+      settings: {
+        displayMode: 'overlay',
+        variant: 'one-page',
+        theme: 'dark'
+      }
+    });
+  } catch (error) {
+    unsubscribe();
+    throw error;
+  }
+
+  return unsubscribe;
+}

@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { openLicenseDatabase } from '../src/database.js';
 import { createPaymentHandlers } from '../src/payments.js';
 import { getPaddlePriceConfiguration, getPayPalPriceConfiguration, licenseReference, renewalProof } from '../src/license.js';
+import { createAdminTestCheckoutProof } from '../src/admin-test-checkout.js';
 
 const jwtSecret = 'a-test-signing-secret-long-enough-for-tests';
 const paddleTransactionId = 'txn_12345678901234567890';
@@ -388,6 +389,38 @@ test('Paddle rejects a correctly signed webhook outside the five-minute replay w
   });
   assert.equal(response.status, 401);
   assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 0);
+});
+
+test('admin Paddle test checkout webhook emails a one-day test license', async (context) => {
+  const nonce = '123e4567-e89b-12d3-a456-426614174000';
+  const event = paddleEvent({
+    customData: {
+      admin_test_checkout: {
+        nonce,
+        proof: createAdminTestCheckoutProof(nonce, jwtSecret)
+      }
+    }
+  });
+  event.data.details.lineItems[0].priceId = 'pri_admin_test_custom';
+  const fixture = await paymentFixture(context, {
+    paddleEvent: event
+  });
+  const response = await fixture.request('/api/paddle-webhook', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'paddle-signature': paddleSignature(webhookBody)
+    },
+    body: webhookBody
+  });
+  assert.equal(response.status, 200);
+  const license = fixture.db.prepare(
+    'SELECT "key", expires_at, note FROM licenses'
+  ).get();
+  assert.equal(license.note, 'Admin €1 Paddle checkout test');
+  assert.ok(new Date(license.expires_at).getTime() <= Date.now() + 86400000);
+  assert.equal(fixture.emails[0].to, 'buyer@example.com');
+  assert.match(fixture.emails[0].text, new RegExp(license.key));
 });
 
 test('checkout status rejects malformed Paddle transaction IDs', async (context) => {
