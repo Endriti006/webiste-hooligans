@@ -18,6 +18,8 @@ export function createEmailSender(
     smtpUser = process.env.SMTP_USER?.trim(),
     smtpPass = process.env.SMTP_PASS,
     smtpPort = process.env.SMTP_PORT,
+    gmailWebhookUrl = process.env.GMAIL_WEBHOOK_URL,
+    fetchImplementation = fetch,
     createSmtpTransport = createTransport
   } = {}
 ) {
@@ -49,6 +51,29 @@ export function createEmailSender(
   }
 
   const sendEmail = async function sendEmail({ to, subject, text, html }) {
+    const webhookUrl = gmailWebhookUrl?.trim();
+    if (webhookUrl) {
+      try {
+        const response = await fetchImplementation(webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ to, subject, html, text }),
+          redirect: 'follow'
+        });
+        if (!response.ok) {
+          const responseText = await response.text();
+          throw new Error(
+            `Gmail webhook returned HTTP ${response.status}${responseText ? `: ${responseText}` : ''}`
+          );
+        }
+        console.log(`[Mailer] Gmail Webhook email sent to: ${to}`);
+        return { status: response.status };
+      } catch (error) {
+        console.error('[Mailer] Gmail Webhook Error:', error);
+        throw error;
+      }
+    }
+
     const user = smtpUser?.trim() || '';
     const password = typeof smtpPass === 'string'
       ? smtpPass.replace(/\s+/g, '')
@@ -103,6 +128,11 @@ export function createEmailSender(
     return data;
   };
   sendEmail.verify = async () => {
+    if (gmailWebhookUrl?.trim()) {
+      console.log('[Mailer] Gmail Webhook configured');
+      return true;
+    }
+
     const user = smtpUser?.trim() || '';
     const password = typeof smtpPass === 'string'
       ? smtpPass.replace(/\s+/g, '')

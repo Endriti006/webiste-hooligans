@@ -2,6 +2,66 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createEmailSender } from '../src/email.js';
 
+test('email sender prioritizes the Gmail HTTPS webhook over SMTP and Resend', async () => {
+  let requestUrl;
+  let requestOptions;
+  const sendEmail = createEmailSender('resend-key', 'ignored@example.com', {
+    gmailWebhookUrl: ' https://script.example.com/macros/s/abc/exec ',
+    smtpUser: 'sender@gmail.com',
+    smtpPass: 'app-password',
+    fetchImplementation: async (url, options) => {
+      requestUrl = url;
+      requestOptions = options;
+      return { ok: true, status: 200 };
+    },
+    createSmtpTransport: () => {
+      throw new Error('SMTP must not be used when the Gmail webhook is configured');
+    }
+  });
+
+  await sendEmail({
+    to: 'buyer@example.net',
+    subject: 'Your license',
+    html: '<p>License</p>',
+    text: 'License'
+  });
+
+  assert.equal(requestUrl, 'https://script.example.com/macros/s/abc/exec');
+  assert.deepEqual(requestOptions, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      to: 'buyer@example.net',
+      subject: 'Your license',
+      html: '<p>License</p>',
+      text: 'License'
+    }),
+    redirect: 'follow'
+  });
+  assert.equal(await sendEmail.verify(), true);
+});
+
+test('email sender reports failed Gmail webhook requests', async () => {
+  const sendEmail = createEmailSender(undefined, undefined, {
+    gmailWebhookUrl: 'https://script.example.com/macros/s/abc/exec',
+    fetchImplementation: async () => ({
+      ok: false,
+      status: 503,
+      text: async () => 'temporarily unavailable'
+    })
+  });
+
+  await assert.rejects(
+    sendEmail({
+      to: 'buyer@example.net',
+      subject: 'Your license',
+      html: '<p>License</p>',
+      text: 'License'
+    }),
+    /Gmail webhook returned HTTP 503: temporarily unavailable/
+  );
+});
+
 test('email sender uses configured Gmail SMTP for arbitrary customer recipients', async () => {
   let transportOptions;
   let sentMessage;

@@ -1,17 +1,13 @@
-The license key IS showing up on the `/success` page after payment, which proves the transaction and license generation work, but the license email is NEVER arriving in the buyer's inbox (`endriti006@gmail.com`).
+Railway blocks SMTP ports (465/587) and Brevo SMS verification does not deliver to our carrier. Instead, we deployed a Google Apps Script HTTPS Web App (`GMAIL_WEBHOOK_URL`) that sends emails via `GmailApp.sendEmail` over standard HTTPS (port 443).
 
-Please fix the SMTP email sender in `website/backend/src/` (`server.js`, `payments.js`, `email.js` / mailer logic):
+Please update the email sender in `website/backend/src/` (`server.js` / `email.js` / `payments.js`):
 
-1. Fix `nodemailer` Gmail Configuration:
-- When `SMTP_USER` and `SMTP_PASS` are set, strip all whitespace from `SMTP_PASS` (`process.env.SMTP_PASS.replace(/\s+/g, "")`) in case the 16-char Google App Password was pasted with spaces.
-- Configure the `nodemailer` transport with `service: "gmail"` (or explicit `host: "smtp.gmail.com"`, `port: Number(process.env.SMTP_PORT || 465)`, `secure: Number(process.env.SMTP_PORT || 465) === 465`, `family: 4` to force IPv4 so Railway doesn't hang on IPv6).
-- Always force the `from` address when using SMTP to `"HooligansBot <" + process.env.SMTP_USER.trim() + ">"` regardless of what `EMAIL_FROM` is set to (because Gmail rejects sending if `EMAIL_FROM` is still set to `@resend.dev` or an unverified address!).
+1. Add `GMAIL_WEBHOOK_URL` as the #1 Priority Email Sender:
+- If `process.env.GMAIL_WEBHOOK_URL` is set, send emails by making an HTTPS `POST` request (`fetch(process.env.GMAIL_WEBHOOK_URL.trim(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ to: recipientEmail, subject, html, text }), redirect: "follow" })`).
+- Log `[Mailer] Gmail Webhook email sent to: ${recipientEmail}` on success, or log any error if it fails.
 
-2. Guarantee Email Delivery on Both Webhook AND `/api/checkout-status`:
-- If the `/success` page (`GET /api/checkout-status`) resolves a completed Paddle transaction and creates/finds the license key before the webhook arrives (or if the webhook failed to send the email), ensure the license email is triggered right then if `email_sent` is not yet marked true for that transaction/license!
-- Log the exact `to:` email address before sending (`console.log("[Mailer] Sending license email to:", recipientEmail)`) and log the full error object if `transporter.sendMail` fails (`console.error("[Mailer] SMTP Error:", err)`).
+2. Prevent Duplicate Concurrent Sends:
+- Ensure that polling `/api/checkout-status` does not trigger multiple concurrent email sends for the same transaction/license while a request is already in flight.
 
-3. Add a Test Endpoint `/api/debug-email` (Protected or Temporary):
-- Add a simple `GET /api/health` or `POST /api/test-email` log check on server startup (`transporter.verify()`) that prints `[Mailer] SMTP connection verified ready` or the exact error message in the Railway logs on startup.
-
-4. Run `npm test --workspace backend` and `npm run build --workspace frontend` and confirm 0 errors.
+3. Build & Verify:
+- Run `npm test --workspace backend` and `npm run build --workspace frontend` with 0 errors.

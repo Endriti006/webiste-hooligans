@@ -405,6 +405,40 @@ test('checkout status retries failed license email delivery without issuing anot
   assert.equal(attempts, 2);
 });
 
+test('concurrent checkout-status requests send a license email only once', async (context) => {
+  let attempts = 0;
+  let markStarted;
+  let releaseDelivery;
+  const sending = new Promise((resolve) => { markStarted = resolve; });
+  const release = new Promise((resolve) => { releaseDelivery = resolve; });
+  const fixture = await paymentFixture(context, {
+    paddleEvent: paddleEvent(),
+    sendEmail: async () => {
+      attempts += 1;
+      markStarted();
+      await release;
+    }
+  });
+  const webhook = fixture.request('/api/paddle-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'paddle-signature': 'valid-signature' },
+    body: '{"event":"transaction.completed"}'
+  });
+
+  await sending;
+  const statuses = Promise.all([
+    fixture.request('/api/checkout-status?transactionId=txn_123'),
+    fixture.request('/api/checkout-status?transactionId=txn_123')
+  ]);
+  releaseDelivery();
+
+  assert.equal((await webhook).status, 200);
+  const responses = await statuses;
+  assert.deepEqual(responses.map((response) => response.status), [200, 200]);
+  assert.equal(attempts, 1);
+  assert.equal(fixture.db.prepare('SELECT email_sent FROM processed_payments').get().email_sent, 1);
+});
+
 test('Paddle renewal keeps the existing license owner when the payment email differs', async (context) => {
   const key = 'ABCDE-FGHIJ-KLMNO-PQRST';
   const ownerEmail = 'owner@example.com';

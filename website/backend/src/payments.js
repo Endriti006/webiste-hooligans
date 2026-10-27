@@ -82,29 +82,48 @@ function paymentAlreadyRecorded(db, provider, eventId) {
   `).get(provider, eventId);
 }
 
+const inFlightEmailDeliveries = new Map();
+
 async function deliverPaymentEmail(db, sendEmail, provider, eventId) {
-  const payment = paymentAlreadyRecorded(db, provider, eventId);
-  if (!payment || payment.email_sent) {
+  const deliveryId = `${provider}:${eventId}`;
+  const pendingDelivery = inFlightEmailDeliveries.get(deliveryId);
+  if (pendingDelivery) {
+    await pendingDelivery;
     return;
   }
 
+  const delivery = (async () => {
+    const payment = paymentAlreadyRecorded(db, provider, eventId);
+    if (!payment || payment.email_sent) {
+      return;
+    }
+
+    try {
+      await sendEmail({
+        to: payment.email,
+        ...licenseEmail(payment.license_key, Boolean(payment.is_renewal))
+      });
+    } catch (error) {
+      console.error(
+        `License email delivery failed (${provider}, ${eventId}):`,
+        error instanceof Error ? error.message : 'Unknown email provider error'
+      );
+      return;
+    }
+
+    db.prepare(`
+      UPDATE processed_payments SET email_sent = 1
+      WHERE payment_provider = ? AND provider_event_id = ?
+    `).run(provider, eventId);
+  })();
+  inFlightEmailDeliveries.set(deliveryId, delivery);
   try {
-    await sendEmail({
-      to: payment.email,
-      ...licenseEmail(payment.license_key, Boolean(payment.is_renewal))
-    });
-  } catch (error) {
-    console.error(
-      `License email delivery failed (${provider}, ${eventId}):`,
-      error instanceof Error ? error.message : 'Unknown email provider error'
-    );
-    return;
+    await delivery;
+  } finally {
+    if (inFlightEmailDeliveries.get(deliveryId) === delivery) {
+      inFlightEmailDeliveries.delete(deliveryId);
+    }
   }
-
-  db.prepare(`
-    UPDATE processed_payments SET email_sent = 1
-    WHERE payment_provider = ? AND provider_event_id = ?
-  `).run(provider, eventId);
 }
 
 function createAndEmailLicense({ db, sendEmail, jwtSecret }) {

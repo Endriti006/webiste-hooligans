@@ -46,6 +46,7 @@ Set these variables in the service's **Variables** panel:
 | `PAYPAL_PRICE_6M` | PayPal fixed amount for the 6-month pass; required when enabled |
 | `PAYPAL_PRICE_9M` | PayPal fixed amount for the 9-month pass; required when enabled |
 | `PAYPAL_PRICE_12M` | PayPal fixed amount for the 1-year pass; required when enabled |
+| `GMAIL_WEBHOOK_URL` | Optional Google Apps Script HTTPS email endpoint; takes priority over SMTP and Resend |
 | `SMTP_USER` | Optional Gmail address used as the primary transactional-email sender |
 | `SMTP_PASS` | Google App Password for `SMTP_USER` (requires Google 2-Step Verification) |
 | `SMTP_PORT` | Optional Gmail SMTP port: `465` (default) or `587` |
