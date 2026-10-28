@@ -39,7 +39,8 @@ async function paymentFixture(context, {
   paypalOrder,
   sendEmail,
   paddleCustomer = { email: 'buyer@example.com' },
-  paypalEnabled = true
+  paypalEnabled = true,
+  paddleTestPriceId
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'hooligans-payments-'));
   const filename = join(directory, 'licenses.db');
@@ -110,6 +111,7 @@ async function paymentFixture(context, {
     paddleClientToken: 'test_client_token',
     paddleEnvironment: 'sandbox',
     paddlePriceTiers,
+    paddleTestPriceId,
     paypalEnabled,
     paypalOrders: paypalEnabled ? orders : null,
     paypalPrices: paypalEnabled ? paypalPrices : new Map(),
@@ -395,6 +397,10 @@ test('admin Paddle test checkout webhook emails a one-day test license', async (
   const nonce = '123e4567-e89b-12d3-a456-426614174000';
   const event = paddleEvent({
     customData: {
+      plan: 'test_1day',
+      days: 1,
+      email: 'buyer@example.com',
+      isAdminTest: 'true',
       admin_test_checkout: {
         nonce,
         proof: createAdminTestCheckoutProof(nonce, jwtSecret)
@@ -421,6 +427,35 @@ test('admin Paddle test checkout webhook emails a one-day test license', async (
   assert.ok(new Date(license.expires_at).getTime() <= Date.now() + 86400000);
   assert.equal(fixture.emails[0].to, 'buyer@example.com');
   assert.match(fixture.emails[0].text, new RegExp(license.key));
+});
+
+test('configured admin test price webhook fulfills the one-day license and email', async (context) => {
+  const event = paddleEvent({
+    customData: {
+      plan: 'test_1day',
+      email: 'buyer@example.com',
+      isAdminTest: 'true'
+    }
+  });
+  event.data.details.lineItems[0].priceId = 'pri_admin_test';
+  const fixture = await paymentFixture(context, {
+    paddleEvent: event,
+    paddleTestPriceId: 'pri_admin_test'
+  });
+  const response = await fixture.request('/api/paddle-webhook', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'paddle-signature': paddleSignature(webhookBody)
+    },
+    body: webhookBody
+  });
+  assert.equal(response.status, 200);
+  const license = fixture.db.prepare('SELECT email, expires_at, note FROM licenses').get();
+  assert.equal(license.email, 'buyer@example.com');
+  assert.equal(license.note, 'Admin €1 Paddle checkout test');
+  assert.ok(new Date(license.expires_at).getTime() <= Date.now() + 86400000);
+  assert.equal(fixture.emails[0].to, 'buyer@example.com');
 });
 
 test('checkout status rejects malformed Paddle transaction IDs', async (context) => {

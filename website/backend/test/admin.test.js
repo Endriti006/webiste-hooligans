@@ -7,10 +7,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAdminTestKeyHandler } from '../src/license.js';
 import { createAdminHandlers } from '../src/admin.js';
+import { isAdminTestCheckout } from '../src/admin-test-checkout.js';
 import { openLicenseDatabase } from '../src/database.js';
 import { InMemoryRateLimiter } from '../src/rate-limit.js';
 
-async function adminFixture(context) {
+async function adminFixture(context, {
+  testPriceId,
+  defaultPriceId,
+  productId = null,
+  priceError,
+  transactionError,
+  transactionErrors = []
+} = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'hooligans-admin-'));
   const filename = join(directory, 'licenses.db');
   const initialDb = new Database(filename);
@@ -42,10 +50,23 @@ async function adminFixture(context) {
     db,
     limiter: new InMemoryRateLimiter(),
     getAdminSecret: () => 'test-admin-secret',
+    jwtSecret: 'test-jwt-signing-secret',
+    getPaddleTestPriceId: () => testPriceId,
+    getDefaultPriceId: () => defaultPriceId,
     paddle: {
+      prices: {
+        get: async () => {
+          if (priceError) throw priceError;
+          return { productId };
+        }
+      },
       transactions: {
         create: async (request) => {
           transactionRequests.push(request);
+          if (transactionErrors.length > 0) {
+            throw transactionErrors.shift();
+          }
+          if (transactionError) throw transactionError;
           return { id: 'txn_12345678901234567890' };
         }
       }
@@ -84,6 +105,13 @@ async function adminFixture(context) {
       getAdminSecret: () => 'test-admin-secret'
     })
   );
+  app.use((error, request, response, next) => {
+    if (response.headersSent) {
+      next(error);
+      return;
+    }
+    response.status(error.status || 500).json({ error: error.message });
+  });
 
   const server = await new Promise((resolve) => {
     const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
@@ -234,7 +262,7 @@ test('admin dashboard resets a license hardware binding', async (context) => {
   assert.equal(fixture.db.prepare('SELECT hwid, activated_at FROM licenses WHERE "key" = ?').get(key).hwid, null);
 });
 
-test('admin creates a fixed one-euro Paddle transaction', async (context) => {
+test('admin creates a fixed one-euro Paddle transaction with an inline product', async (context) => {
   const fixture = await adminFixture(context);
   const response = await fixture.adminRequest('/api/admin/test-checkout', {
     method: 'POST',
@@ -248,8 +276,117 @@ test('admin creates a fixed one-euro Paddle transaction', async (context) => {
   const transactionRequest = fixture.transactionRequests[0];
   assert.equal(response.status, 201);
   assert.equal(result.transactionId, 'txn_12345678901234567890');
-  assert.equal(transactionRequest.currencyCode, 'EUR');
+  assert.equal(result.checkoutEmail, 'buyer@example.com');
   assert.equal(transactionRequest.items[0].price.unitPrice.amount, '100');
   assert.equal(transactionRequest.items[0].price.unitPrice.currencyCode, 'EUR');
+  assert.equal(transactionRequest.items[0].price.taxMode, 'account_setting');
+  assert.equal(transactionRequest.items[0].price.product.taxCategory, 'standard');
+  assert.equal(transactionRequest.customData.plan, 'test_1day');
+  assert.equal(transactionRequest.customData.days, 1);
+  assert.equal(transactionRequest.customData.email, 'buyer@example.com');
+  assert.equal(transactionRequest.customData.isAdminTest, 'true');
+  assert.equal(isAdminTestCheckout(transactionRequest.customData, 'test-jwt-signing-secret'), true);
   assert.equal(transactionRequest.items[0].quantity, 1);
+});
+
+test('admin test checkout uses the configured Paddle test price without creating a transaction', async (context) => {
+  const fixture = await adminFixture(context, { testPriceId: ' pri_test_price ' });
+  const response = await fixture.adminRequest('/api/admin/test-checkout', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-admin-secret': 'test-admin-secret'
+    },
+    body: JSON.stringify({ email: 'buyer@example.com' })
+  });
+  const result = await response.json();
+  assert.equal(response.status, 201);
+  assert.equal(result.priceId, 'pri_test_price');
+  assert.equal(result.checkoutEmail, 'buyer@example.com');
+  assert.deepEqual(result.customData, {
+    plan: 'test_1day',
+    email: 'buyer@example.com',
+    isAdminTest: 'true'
+  });
+  assert.equal(fixture.transactionRequests.length, 0);
+});
+
+test('admin test checkout uses the product ID from the configured default Paddle price', async (context) => {
+  const fixture = await adminFixture(context, {
+    defaultPriceId: 'pri_default',
+    productId: 'pro_default'
+  });
+  const response = await fixture.adminRequest('/api/admin/test-checkout', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-admin-secret': 'test-admin-secret'
+    },
+    body: JSON.stringify({ email: 'buyer@example.com' })
+  });
+  const result = await response.json();
+  assert.equal(response.status, 201);
+  assert.equal(fixture.transactionRequests[0].items[0].price.productId, 'pro_default');
+  assert.equal(fixture.transactionRequests[0].items[0].price.unitPrice.amount, '100');
+  assert.equal(result.checkoutEmail, 'buyer@example.com');
+});
+
+test('admin test checkout falls back to inline product when Paddle price lookup fails', async (context) => {
+  const fixture = await adminFixture(context, {
+    defaultPriceId: 'pri_default',
+    priceError: new Error('price lookup unavailable')
+  });
+  const response = await fixture.adminRequest('/api/admin/test-checkout', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-admin-secret': 'test-admin-secret'
+    },
+    body: JSON.stringify({ email: 'buyer@example.com' })
+  });
+  assert.equal(response.status, 201);
+  assert.equal(fixture.transactionRequests[0].items[0].price.product.taxCategory, 'standard');
+});
+
+test('admin test checkout retries inline product if Paddle rejects the fetched product ID', async (context) => {
+  const fixture = await adminFixture(context, {
+    defaultPriceId: 'pri_default',
+    productId: 'pro_default',
+    transactionErrors: [new Error('price product is unavailable')]
+  });
+  const response = await fixture.adminRequest('/api/admin/test-checkout', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-admin-secret': 'test-admin-secret'
+    },
+    body: JSON.stringify({ email: 'buyer@example.com' })
+  });
+  assert.equal(response.status, 201);
+  assert.equal(fixture.transactionRequests.length, 2);
+  assert.equal(fixture.transactionRequests[0].items[0].price.productId, 'pro_default');
+  assert.equal(fixture.transactionRequests[1].items[0].price.product.taxCategory, 'standard');
+});
+
+test('admin Paddle API errors return detail, code, and validation errors', async (context) => {
+  const fixture = await adminFixture(context, {
+    transactionError: {
+      detail: 'The transaction items are invalid.',
+      code: 'bad_request',
+      errors: [{ field: 'items', message: 'Invalid price.' }]
+    }
+  });
+  const response = await fixture.adminRequest('/api/admin/test-checkout', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-admin-secret': 'test-admin-secret'
+    },
+    body: JSON.stringify({ email: 'buyer@example.com' })
+  });
+  const result = await response.json();
+  assert.equal(response.status, 502);
+  assert.match(result.error, /Paddle error: The transaction items are invalid/);
+  assert.match(result.error, /bad_request/);
+  assert.match(result.error, /Invalid price/);
 });

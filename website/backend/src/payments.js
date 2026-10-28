@@ -324,6 +324,7 @@ export function createPaymentHandlers({
   paddleClientToken,
   paddleEnvironment,
   paddlePriceTiers,
+  paddleTestPriceId = process.env.PADDLE_TEST_PRICE_ID,
   paddleEnabled = Boolean(paddle && paddleWebhookSecret && paddleClientToken),
   paypalOrders,
   paypalClientId,
@@ -481,7 +482,20 @@ export function createPaymentHandlers({
       }
 
       const customData = transaction.customData || transaction.custom_data || {};
-      const isAdminTest = isAdminTestCheckout(customData, jwtSecret);
+      const signedAdminTest = isAdminTestCheckout(customData, jwtSecret) &&
+        customData.plan === 'test_1day' &&
+        customData.days === 1 &&
+        customData.isAdminTest === 'true' &&
+        Boolean(normalizeEmail(customData.email));
+      const configuredTestPrice = typeof paddleTestPriceId === 'string'
+        ? paddleTestPriceId.trim()
+        : '';
+      const configuredPriceAdminTest = Boolean(configuredTestPrice) &&
+        (lineItems[0].priceId || lineItems[0].price_id) === configuredTestPrice &&
+        customData.plan === 'test_1day' &&
+        customData.isAdminTest === 'true' &&
+        Boolean(normalizeEmail(customData.email));
+      const isAdminTest = signedAdminTest || configuredPriceAdminTest;
       const tier = isAdminTest
         ? '1m'
         : paddlePriceTiers.get(lineItems[0].priceId || lineItems[0].price_id);
@@ -490,12 +504,17 @@ export function createPaymentHandlers({
       }
 
       const customerEmail = await getPaddleCustomerEmail(transaction, paddle);
-      if (!customerEmail) {
+      if (!customerEmail && !isAdminTest) {
         throw new Error(`Paddle transaction ${transaction.id} did not provide a valid customer email`);
       }
 
       let licenseRef = null;
-      let licenseEmailAddress = customerEmail;
+      let licenseEmailAddress = isAdminTest
+        ? normalizeEmail(customData.email)
+        : customerEmail;
+      if (!licenseEmailAddress) {
+        throw new Error(`Paddle transaction ${transaction.id} did not provide a valid customer email`);
+      }
       if (customData.account_email !== undefined || customData.account_proof !== undefined) {
         const accountEmail = normalizeEmail(customData.account_email);
         if (!accountEmail || !verifyCustomIdProof(

@@ -114,6 +114,7 @@ const paymentHandlers = createPaymentHandlers({
   paddleClientToken,
   paddleEnvironment,
   paddlePriceTiers,
+  paddleTestPriceId: process.env.PADDLE_TEST_PRICE_ID,
   paddleEnabled,
   paypalEnabled: paypalConfiguration.enabled,
   paypalOrders,
@@ -123,7 +124,7 @@ const paymentHandlers = createPaymentHandlers({
   appUrl
 });
 const limiter = new InMemoryRateLimiter();
-const adminHandlers = createAdminHandlers({ db, limiter, paddle });
+const adminHandlers = createAdminHandlers({ db, limiter, paddle, jwtSecret });
 const app = express();
 const sessionCookieName = 'hooligans_session';
 const sessionOptions = {

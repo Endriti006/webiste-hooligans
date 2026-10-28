@@ -938,18 +938,27 @@ function AdminPage() {
         method: 'POST',
         body: JSON.stringify({ email: testEmail })
       });
-      await openPaddleTransaction(
-        normalizePaddlePaymentConfig(paymentConfig),
-        { transactionId: result.transactionId, customerEmail: result.email },
-        (eventData) => {
-          if (eventData.name === 'checkout.completed') {
-            const transactionId = eventData.data?.transaction_id
-              || eventData.data?.transactionId
-              || result.transactionId;
-            finishPaddleCheckout(transactionId, navigate);
-          }
+      const eventHandler = (eventData) => {
+        if (eventData.name === 'checkout.completed') {
+          const transactionId = eventData.data?.transaction_id
+            || eventData.data?.transactionId
+            || result.transactionId;
+          finishPaddleCheckout(transactionId, navigate);
         }
-      );
+      };
+      const config = normalizePaddlePaymentConfig(paymentConfig);
+      if (result.priceId) {
+        await openPaddleCheckout(config, {
+          priceId: result.priceId,
+          customerEmail: result.checkoutEmail,
+          customData: result.customData
+        }, eventHandler);
+      } else {
+        await openPaddleTransaction(config, {
+          transactionId: result.transactionId,
+          customerEmail: result.checkoutEmail
+        }, eventHandler);
+      }
       setMessage(`Checkout opened in ${result.environment} mode.`);
     } catch (requestError) {
       setError(requestError.message);

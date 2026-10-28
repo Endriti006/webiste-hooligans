@@ -20,7 +20,32 @@ function allowRequest(limiter, request, scope, maximum) {
   }
 }
 
-export function createAdminHandlers({ db, limiter, paddle, getAdminSecret = () => process.env.ADMIN_SECRET }) {
+function paddleErrorDetail(error) {
+  const details = [];
+  if (typeof error?.detail === 'string' && error.detail) {
+    details.push(error.detail);
+  }
+  if (typeof error?.code === 'string' && error.code) {
+    details.push(`code: ${error.code}`);
+  }
+  if (error?.errors) {
+    details.push(`errors: ${JSON.stringify(error.errors)}`);
+  }
+  if (details.length === 0 && error instanceof Error) {
+    details.push(error.message);
+  }
+  return details.join(' | ') || 'Unknown Paddle API error';
+}
+
+export function createAdminHandlers({
+  db,
+  limiter,
+  paddle,
+  jwtSecret,
+  getAdminSecret = () => process.env.ADMIN_SECRET,
+  getPaddleTestPriceId = () => process.env.PADDLE_TEST_PRICE_ID,
+  getDefaultPriceId = () => process.env.PADDLE_PRICE_1M
+}) {
   function authorize(request, response, next) {
     allowRequest(limiter, request, 'admin-api', 60);
     if (!adminSecretsMatch(getAdminSecret(), request.get('x-admin-secret'))) {
@@ -111,35 +136,90 @@ export function createAdminHandlers({ db, limiter, paddle, getAdminSecret = () =
       }
 
       const nonce = randomUUID();
+      const customData = {
+        plan: 'test_1day',
+        email,
+        isAdminTest: 'true'
+      };
+      const transactionCustomData = {
+        ...customData,
+        days: 1,
+        admin_test_checkout: {
+          nonce,
+          proof: createAdminTestCheckoutProof(nonce, jwtSecret)
+        }
+      };
+      const testPriceId = getPaddleTestPriceId()?.trim();
+      const environment = process.env.PADDLE_ENV?.trim().toLowerCase() || 'unknown';
+      if (testPriceId) {
+        response.status(201).json({
+          priceId: testPriceId,
+          customData,
+          checkoutEmail: email,
+          environment
+        });
+        return;
+      }
+
+      const basePrice = {
+        description: 'HooligansBot 1-Day Admin Test',
+        name: '1-Day Test Access',
+        unitPrice: { amount: '100', currencyCode: 'EUR' },
+        taxMode: 'account_setting'
+      };
+      const inlineItem = {
+        quantity: 1,
+        price: {
+          ...basePrice,
+          product: {
+            name: 'HooligansBot 1-Day Test',
+            taxCategory: 'standard'
+          }
+        }
+      };
+      let productId = null;
+      const defaultPriceId = getDefaultPriceId()?.trim();
+      if (defaultPriceId && paddle.prices?.get) {
+        try {
+          const price = await paddle.prices.get(defaultPriceId);
+          productId = price?.productId
+            || price?.product_id
+            || price?.data?.product_id
+            || null;
+        } catch (error) {
+          console.warn(
+            'Could not fetch the configured Paddle price product; using an inline test product:',
+            paddleErrorDetail(error)
+          );
+        }
+      }
+
+      const transactionRequest = (item) => ({
+        items: [item],
+        customData: transactionCustomData
+      });
       let transaction;
       try {
-        transaction = await paddle.transactions.create({
-          items: [{
-            quantity: 1,
-            price: {
-              name: 'HooligansBot admin checkout test',
-              description: 'One-time €1.00 payment to test checkout and license email delivery.',
-              product: {
-                name: 'HooligansBot admin checkout test',
-                description: 'One-time €1.00 payment to test checkout and license email delivery.',
-                taxCategory: 'software-programming-services'
-              },
-              unitPrice: { amount: '100', currencyCode: 'EUR' },
-              taxMode: 'internal'
-            }
-          }],
-          currencyCode: 'EUR',
-          collectionMode: 'automatic',
-          customData: {
-            admin_test_checkout: {
-              nonce,
-              proof: createAdminTestCheckoutProof(nonce, getAdminSecret())
-            }
+        if (productId) {
+          try {
+            transaction = await paddle.transactions.create(transactionRequest({
+              quantity: 1,
+              price: { ...basePrice, productId }
+            }));
+          } catch (error) {
+            console.warn(
+              'Paddle rejected the price-linked test transaction; retrying with an inline product:',
+              paddleErrorDetail(error)
+            );
           }
-        });
+        }
+        if (!transaction) {
+          transaction = await paddle.transactions.create(transactionRequest(inlineItem));
+        }
       } catch (error) {
-        console.error('Admin Paddle test transaction creation failed:', error);
-        throw new AdminError(502, 'Paddle could not create the €1.00 test transaction.');
+        const detail = paddleErrorDetail(error);
+        console.error('Admin Paddle test transaction creation failed:', detail);
+        throw new AdminError(502, `Paddle error: ${detail}`);
       }
 
       if (typeof transaction?.id !== 'string' || !/^txn_[a-z0-9]{20,35}$/i.test(transaction.id)) {
@@ -147,8 +227,8 @@ export function createAdminHandlers({ db, limiter, paddle, getAdminSecret = () =
       }
       response.status(201).json({
         transactionId: transaction.id,
-        email,
-        environment: process.env.PADDLE_ENV?.trim().toLowerCase() || 'unknown'
+        checkoutEmail: email,
+        environment
       });
     }
   };
