@@ -137,10 +137,11 @@ function Footer() {
       </Link>
       <p>Independent third-party software. Use responsibly and at your own risk.</p>
       <nav className="footer-links" aria-label="Legal and help">
-        <Link to="/terms">Terms</Link>
-        <Link to="/privacy">Privacy</Link>
-        <Link to="/refund">Refunds</Link>
+        <Link to="/terms">Terms &amp; Conditions</Link>
+        <Link to="/privacy">Privacy Policy</Link>
+        <Link to="/refund-policy">Refund Policy</Link>
         <Link to="/faq">FAQ</Link>
+        <a href="mailto:hooligansgamebot@gmail.com">hooligansgamebot@gmail.com</a>
       </nav>
     </footer>
   );
@@ -274,8 +275,12 @@ function LandingPage() {
                 <h2>{plan.days}</h2>
                 <p className="plan-description">{plan.detail}</p>
                 <div className="plan-price" aria-live="polite">
-                  {pricePreviews[plan.id] || plan.price}
-                  <span> one-time</span>
+                  {pricePreviews[plan.id]
+                    || (paymentConfig?.paddleEnabled
+                      ? (pricePreviewError ? 'Price unavailable' : 'Loading price…')
+                      : plan.price)}
+                  {!paymentConfig?.paddleEnabled && <span> one-time</span>}
+                  {paymentConfig?.paddleEnabled && pricePreviews[plan.id] && <span> one-time</span>}
                 </div>
                 <button
                   className={highlighted ? 'button button-primary button-full' : 'button button-outline button-full'}
@@ -1247,11 +1252,15 @@ const faqs = [
   },
   {
     question: 'What is the refund policy?',
-    answer: 'You may request a refund within 14 days of purchase if the license has not been activated or used. Once a key has been activated or used, the purchase is non-refundable. This policy does not limit any rights that cannot legally be waived where you live. Contact support with your purchase email and Paddle or PayPal receipt.'
+    answer: 'Consumers may exercise their right to cancel within 14 days of purchase, subject to applicable law. Where the law allows an exception for digital content supplied during that period, it applies only after the required prior express consent and acknowledgement. Paddle is the Merchant of Record for Paddle transactions and handles payment refunds under its terms. Contact us with your purchase email and receipt for help.'
   },
   {
     question: 'Where is my license key?',
     answer: 'We send the key to the email address entered during Paddle or PayPal checkout. Check your spam or promotions folder. You can also sign in to this website using that email to see your masked key, status, and expiry.'
+  },
+  {
+    question: 'How do I contact support?',
+    answer: 'Email us for purchase, activation, or account help. Include your purchase email and transaction reference, but never send payment card details.'
   },
   {
     question: 'Is HooligansBot endorsed by the game developer?',
@@ -1268,7 +1277,12 @@ function FaqPage() {
         {faqs.map((item) => (
           <details key={item.question}>
             <summary>{item.question}<span aria-hidden="true">+</span></summary>
-            <p>{item.answer}</p>
+            <p>
+              {item.answer}
+              {item.question === 'How do I contact support?' && (
+                <> <a href="mailto:hooligansgamebot@gmail.com">hooligansgamebot@gmail.com</a>.</>
+              )}
+            </p>
           </details>
         ))}
       </div>
@@ -1282,33 +1296,34 @@ const legalPolicies = {
     eyebrow: 'LEGAL',
     title: 'Terms of Service',
     sections: [
-      ['The service', 'A purchase provides a time-limited license to use HooligansBot and SkinPreview together. The selected duration is a one-time purchase and does not renew automatically. One license is intended for one PC; an account holder can clear its hardware binding once every 24 hours.'],
+      ['The service', 'A purchase provides a time-limited license to use HooligansBot and SkinPreview, independent Unity plugin utility software. The selected duration is a one-time purchase and does not renew automatically. One license is intended for one PC; an account holder can clear its hardware binding once every 24 hours.'],
       ['Delivery and activation', 'After the payment provider confirms a purchase, a license key is stored with the account and displayed on the checkout confirmation page when available. A copy is also sent to the email address used at checkout. The Windows installer is provided as a convenience and installs BepInEx, both plugins, and the License Activator.'],
       ['Acceptable use', 'You are responsible for protecting your key, using the software lawfully, and checking the terms and rules of any game or third-party service you use it with. HooligansBot is independent software and is not affiliated with or endorsed by the game developer.'],
       ['Payments and availability', 'Payments are processed by Paddle or PayPal. Their checkout, privacy, and payment terms also apply to the parts of your transaction they handle. We may update or maintain the website and software; these terms do not limit consumer rights that cannot legally be excluded.'],
-      ['Questions', 'For purchase or account questions, contact HooligansBot at hooligansgamebot@hotmail.com. Include your purchase email and Paddle or PayPal receipt.']
+      ['Questions', 'For purchase or account questions, contact HooligansBot at hooligansgamebot@gmail.com. Include your purchase email and Paddle or PayPal receipt.']
     ]
   },
   '/privacy': {
     eyebrow: 'LEGAL',
     title: 'Privacy Policy',
     sections: [
-      ['Who is responsible', 'HooligansBot is responsible for handling the personal information described in this policy. For privacy questions or requests, email hooligansgamebot@hotmail.com.'],
-      ['Information we handle', 'We use the checkout email address, license key, purchase provider and transaction reference, license status and expiry, and account sign-in codes to issue and manage licenses. The activation service also processes the hardware identifier needed to bind a key to a PC. The website uses a session cookie for signed-in account access and may process request metadata to protect the service from abuse.'],
-      ['How information is used', 'This information is used to confirm purchases, deliver and validate licenses, provide account access, send sign-in and license emails, support the once-per-24-hour hardware reset, and protect the service.'],
-      ['Service providers', 'Paddle or PayPal processes payment information for checkout. Resend is used to deliver transactional email. These providers process information under their own terms and privacy policies. The website does not receive or store full payment-card details.'],
-      ['Storage and security', 'License and account records are stored to operate the purchased service. We use access controls and security measures intended to protect these records, but no internet service can guarantee absolute security.'],
-      ['Your choices', 'You may use your account to review license status and expiry or request an eligible hardware reset. For privacy questions or requests, email HooligansBot at hooligansgamebot@hotmail.com.'],
+      ['Who is responsible', 'HooligansBot is responsible for handling the personal information described in this policy. For privacy questions or requests, email hooligansgamebot@gmail.com.'],
+      ['Information we handle', 'For license activation and support, we process the checkout email address and the hardware identifier (HWID) used to bind a license to a PC. We also retain the license key, purchase provider and transaction reference, license status and expiry, and account sign-in code hashes needed to deliver purchases and operate account features. The website may process limited request metadata for security. We do not receive or store full payment-card details.'],
+      ['How information is used', 'We use this information to confirm purchases, deliver and validate licenses, provide account access, send sign-in and license emails, support the once-per-24-hour hardware reset, and protect the service.'],
+      ['Service providers', 'Paddle or PayPal processes payment details as applicable; Paddle acts as Merchant of Record for Paddle transactions. Transactional email is delivered through our configured email provider. These providers handle information under their own terms and privacy policies.'],
+      ['Storage and security', 'License, transaction-reference, and account records are retained as needed to operate the purchased service and provide support. We use access controls and security measures intended to protect these records, but no internet service can guarantee absolute security.'],
+      ['Your choices', 'You may use your account to review license status and expiry or request an eligible hardware reset. For privacy questions or requests, email hooligansgamebot@gmail.com.'],
     ]
   },
-  '/refund': {
+  '/refund-policy': {
     eyebrow: 'LEGAL',
     title: 'Refund & Cancellation Policy',
     sections: [
       ['One-time purchases', 'Passes are one-time purchases and do not renew automatically. There is no recurring subscription to cancel.'],
-      ['Refund requests', 'You may request a refund within 14 days of purchase if the license has not been activated or used. Once a key has been activated or used, the purchase is non-refundable, except where applicable law provides otherwise.'],
-      ['How to request a refund', 'Email HooligansBot at hooligansgamebot@hotmail.com with your purchase email and transaction reference. Paddle or PayPal may handle the payment refund and will confirm its status.'],
-      ['Consumer rights', 'This policy does not limit any rights that cannot legally be waived where you live.']
+      ['14-day right to cancel', 'If you are a consumer, you may cancel your purchase within 14 days from the day the contract is concluded, without giving a reason, subject to applicable law. To exercise this right, send us a clear statement before the cancellation period expires.'],
+      ['Digital content', 'If you expressly request that digital content be supplied during the 14-day cancellation period, your cancellation right may end once supply begins only where applicable law permits and after you have given the required express consent and acknowledged that consequence. No general activation rule removes statutory cancellation rights.'],
+      ['How to request a refund', 'Email HooligansBot at hooligansgamebot@gmail.com with your purchase email and transaction reference. Paddle is the Merchant of Record for Paddle purchases and handles the payment and refund process under its applicable terms. For PayPal purchases, contact us with your receipt and we will assist with the payment provider process.'],
+      ['Consumer rights', 'Nothing in this policy limits mandatory consumer rights. Where Paddle is Merchant of Record, Paddle’s applicable consumer terms and refund process also apply.']
     ]
   }
 };
@@ -1327,9 +1342,9 @@ function LegalPage({ policy }) {
         ))}
       </article>
       <nav className="legal-navigation" aria-label="Legal pages">
-        <Link to="/terms">Terms</Link>
-        <Link to="/privacy">Privacy</Link>
-        <Link to="/refund">Refunds</Link>
+        <Link to="/terms">Terms &amp; Conditions</Link>
+        <Link to="/privacy">Privacy Policy</Link>
+        <Link to="/refund-policy">Refund Policy</Link>
         <Link to="/faq">FAQ</Link>
       </nav>
     </main>
@@ -1354,7 +1369,8 @@ export default function App() {
         <Route path="/faq" element={<FaqPage />} />
         <Route path="/terms" element={<LegalPage policy={legalPolicies['/terms']} />} />
         <Route path="/privacy" element={<LegalPage policy={legalPolicies['/privacy']} />} />
-        <Route path="/refund" element={<LegalPage policy={legalPolicies['/refund']} />} />
+        <Route path="/refund-policy" element={<LegalPage policy={legalPolicies['/refund-policy']} />} />
+        <Route path="/refund" element={<LegalPage policy={legalPolicies['/refund-policy']} />} />
         <Route path="*" element={<LandingPage />} />
       </Routes>
       {!isAdminPath && <Footer />}
