@@ -67,7 +67,7 @@ test('email sender uses configured Gmail SMTP for arbitrary customer recipients'
   let sentMessage;
   const sendEmail = createEmailSender(
     'unused-resend-key',
-    'HooligansBot <support@example.com>',
+    'SkinPreview Studio <support@example.com>',
     {
       smtpUser: 'sender@gmail.com',
       smtpPass: 'smtp app-pass word',
@@ -100,7 +100,7 @@ test('email sender uses configured Gmail SMTP for arbitrary customer recipients'
     auth: { user: 'sender@gmail.com', pass: 'smtpapp-password' }
   });
   assert.equal(sentMessage.to, 'customer@hotmail.com');
-  assert.equal(sentMessage.from, 'HooligansBot <sender@gmail.com>');
+  assert.equal(sentMessage.from, 'SkinPreview Studio <sender@gmail.com>');
   assert.equal(result.messageId, 'smtp-message-id');
 });
 

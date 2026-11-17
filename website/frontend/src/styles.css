@@ -106,7 +106,7 @@ h1, h2, h3 { font-family: 'Space Grotesk', sans-serif; }
 .payment-note { margin: 40px 0 0; color: var(--muted); font-size: 13px; text-align: center; }
 .how-section { background: var(--panel); }
 .how-section .section-heading { margin-bottom: 43px; }
-.steps-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 30px; }
+.steps-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 30px; }
 .steps-grid article { padding-top: 17px; border-top: 1px solid #46473c; }
 .steps-grid article > span { color: var(--lime); font: 11px 'DM Mono', monospace; }
 .steps-grid h3 { margin: 21px 0 10px; font-size: 20px; letter-spacing: -.03em; }

@@ -1,5 +1,5 @@
 """
-HooligansBot license server (FastAPI + SQLite).
+SkinPreview Studio license server (FastAPI + SQLite).
 
 Endpoints:
   POST /api/activate  - first run on a new PC: locks a key to one hardware ID
@@ -51,7 +51,7 @@ UNKNOWN_KEY_ATTEMPT_LIMIT = 5
 UNKNOWN_KEY_ATTEMPT_WINDOW_SECONDS = 15 * 60
 IP_LOCKOUT_SECONDS = 15 * 60
 
-app = FastAPI(title="HooligansBot License Server")
+app = FastAPI(title="SkinPreview Studio License Server")
 
 
 # ---------------------------------------------------------------- database --

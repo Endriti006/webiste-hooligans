@@ -564,7 +564,7 @@ export function createPaymentHandlers({
         throw new PaymentError(400, 'Choose a valid license duration.');
       }
 
-      const customData = { tier };
+      const customData = { tier, product_name: TIERS[tier].title };
       let customerEmail = request.account?.email;
       if (request.body?.licenseRef !== undefined) {
         const renewal = getRenewalDetails(
@@ -613,7 +613,7 @@ export function createPaymentHandlers({
           intent: 'CAPTURE',
           purchaseUnits: [{
             customId,
-            description: `HooligansBot ${TIERS[tier].days}-day license`,
+            description: TIERS[tier].title,
             amount: {
               currencyCode: price.currency,
               value: price.amount
