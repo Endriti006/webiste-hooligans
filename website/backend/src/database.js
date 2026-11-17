@@ -64,7 +64,7 @@ export function openLicenseDatabase(databasePath) {
         );
 
         CREATE TABLE IF NOT EXISTS processed_payments (
-          payment_provider TEXT NOT NULL CHECK (payment_provider IN ('paddle', 'paypal', 'agentaos')),
+          payment_provider TEXT NOT NULL,
           provider_event_id TEXT NOT NULL,
           license_key TEXT NOT NULL,
           email TEXT NOT NULL,
@@ -84,11 +84,10 @@ export function openLicenseDatabase(databasePath) {
         SELECT sql FROM sqlite_master
         WHERE type = 'table' AND name = 'processed_payments'
       `).get()?.sql || '';
-      if (/CHECK\s*\(\s*payment_provider\s+IN/i.test(processedPaymentsSchema) &&
-          !processedPaymentsSchema.includes("'agentaos'")) {
+      if (/CHECK\s*\(\s*payment_provider\s+IN/i.test(processedPaymentsSchema)) {
         db.exec(`
           CREATE TABLE processed_payments_agentaos_migration (
-            payment_provider TEXT NOT NULL CHECK (payment_provider IN ('paddle', 'paypal', 'agentaos')),
+            payment_provider TEXT NOT NULL,
             provider_event_id TEXT NOT NULL,
             license_key TEXT NOT NULL,
             email TEXT NOT NULL,

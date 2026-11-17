@@ -8,8 +8,6 @@
     "test": "node --test"
   },
   "dependencies": {
-    "@paddle/paddle-node-sdk": "^3.10.0",
-    "@paypal/paypal-server-sdk": "^2.5.0",
     "better-sqlite3": "^11.8.1",
     "cookie-parser": "^1.4.7",
     "dotenv": "^16.4.7",

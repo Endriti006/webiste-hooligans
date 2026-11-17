@@ -130,7 +130,6 @@ h1, h2, h3 { font-family: 'Space Grotesk', sans-serif; }
 .checkout-card > p { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 11px; }
 .checkout-card .button, .checkout-card .form-error, .checkout-card .form-hint { grid-column: 1 / -1; }
 .checkout-options { display: grid; grid-column: 1 / -1; gap: 10px; }
-.paypal-buttons { grid-column: 1 / -1; min-height: 42px; }
 .success-page { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; }
 .success-mark { display: grid; width: 47px; height: 47px; margin-bottom: 29px; place-items: center; border: 1px solid var(--lime); border-radius: 50%; color: var(--lime); font-size: 23px; }
 .success-page .button { margin-top: 17px; }

@@ -1,10 +1,10 @@
 import { randomInt, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
 export const TIERS = Object.freeze({
-  '1m': Object.freeze({ days: 30, title: 'SkinPreview Studio Pro — 1 Month', paddlePriceEnv: 'PADDLE_PRICE_1M', paypalPriceEnv: 'PAYPAL_PRICE_1M' }),
-  '6m': Object.freeze({ days: 180, title: 'SkinPreview Studio Pro — 6 Months', paddlePriceEnv: 'PADDLE_PRICE_6M', paypalPriceEnv: 'PAYPAL_PRICE_6M' }),
-  '9m': Object.freeze({ days: 270, title: 'SkinPreview Studio Pro — 9 Months', paddlePriceEnv: 'PADDLE_PRICE_9M', paypalPriceEnv: 'PAYPAL_PRICE_9M' }),
-  '12m': Object.freeze({ days: 365, title: 'SkinPreview Studio Pro — 1 Year', paddlePriceEnv: 'PADDLE_PRICE_12M', paypalPriceEnv: 'PAYPAL_PRICE_12M' })
+  '1m': Object.freeze({ days: 30, title: 'SkinPreview Studio Pro — 1 Month' }),
+  '6m': Object.freeze({ days: 180, title: 'SkinPreview Studio Pro — 6 Months' }),
+  '9m': Object.freeze({ days: 270, title: 'SkinPreview Studio Pro — 9 Months' }),
+  '12m': Object.freeze({ days: 365, title: 'SkinPreview Studio Pro — 1 Year' })
 });
 
 const KEY_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -95,103 +95,6 @@ export function createAdminTestKeyHandler({ db, limiter, getAdminSecret = () => 
       response.status(500).json({ error: 'The test license could not be created.' });
     }
   };
-}
-
-export function getPaddlePriceConfiguration(env) {
-  const priceIds = new Map();
-
-  for (const [tier, { paddlePriceEnv }] of Object.entries(TIERS)) {
-    const priceId = env[paddlePriceEnv]?.trim();
-    if (!priceId) {
-      throw new Error(`Missing required environment variable ${paddlePriceEnv}`);
-    }
-    if (priceIds.has(priceId)) {
-      throw new Error(`${paddlePriceEnv} must use a unique Paddle Price ID`);
-    }
-    priceIds.set(priceId, tier);
-  }
-
-  return priceIds;
-}
-
-export function getPayPalPriceConfiguration(env) {
-  const currency = (env.PAYPAL_CURRENCY || 'USD').trim().toUpperCase();
-  if (!/^[A-Z]{3}$/.test(currency)) {
-    throw new Error('PAYPAL_CURRENCY must be a three-letter currency code');
-  }
-
-  const prices = new Map();
-  for (const [tier, { paypalPriceEnv }] of Object.entries(TIERS)) {
-    const amount = env[paypalPriceEnv]?.trim();
-    if (!amount) {
-      throw new Error(`Missing required environment variable ${paypalPriceEnv}`);
-    }
-    if (!/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(amount) ||
-        !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
-      throw new Error(`${paypalPriceEnv} must be a positive amount with at most two decimal places`);
-    }
-    prices.set(tier, { amount: Number(amount).toFixed(2), currency });
-  }
-
-  return prices;
-}
-
-export function getPayPalConfiguration(env) {
-  const clientId = env.PAYPAL_CLIENT_ID?.trim() || '';
-  const clientSecret = env.PAYPAL_CLIENT_SECRET?.trim() || '';
-  if (Boolean(clientId) !== Boolean(clientSecret)) {
-    throw new Error('Set both PAYPAL_CLIENT_ID and PAYPAL_CLIENT_SECRET, or leave both unset to disable PayPal');
-  }
-
-  if (!clientId) {
-    return {
-      enabled: false,
-      clientId: null,
-      clientSecret: null,
-      environment: null,
-      currency: 'USD',
-      prices: new Map()
-    };
-  }
-
-  const environment = env.PAYPAL_ENV?.trim().toLowerCase();
-  if (!environment) {
-    throw new Error('Missing required environment variable PAYPAL_ENV');
-  }
-  if (!['sandbox', 'live'].includes(environment)) {
-    throw new Error('PAYPAL_ENV must be either sandbox or live');
-  }
-
-  const currency = (env.PAYPAL_CURRENCY || 'USD').trim().toUpperCase();
-  const prices = getPayPalPriceConfiguration({
-    ...env,
-    PAYPAL_CURRENCY: currency
-  });
-
-  return {
-    enabled: true,
-    clientId,
-    clientSecret,
-    environment,
-    currency,
-    prices
-  };
-}
-
-export function renewalProof(email, licenseRef, tier, secret) {
-  return createHmac('sha256', secret)
-    .update(`renew:${email}:${licenseRef}:${tier}`)
-    .digest('hex')
-    .slice(0, 32);
-}
-
-export function isValidRenewalProof(email, licenseRef, tier, secret, proof) {
-  if (typeof proof !== 'string' || !/^[a-f0-9]{32}$/i.test(proof)) {
-    return false;
-  }
-
-  const expected = renewalProof(email, licenseRef, tier, secret);
-  return timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(proof, 'hex'));
 }
 
 export function licenseReference(key, secret) {

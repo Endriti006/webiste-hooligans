@@ -1,12 +1,13 @@
-Update my landing page HTML and backend webhook logic to switch from Paddle/Whop to AgentaOS:
+Completely remove Paddle and the "Other payment options" fallback from the entire project so AgentaOS is the sole payment provider:
 
-1. Landing Page (`index.html` or root HTML template):
-- Replace the text "One-time payment. Paddle displays the total in your local currency." with "Secure checkout. Total is displayed in your local currency."
-- Insert the following AgentaOS verification badge HTML directly inside the static `<body>` (right below the pricing footer, not injected via client-side JS so crawlers can read it in the raw HTML response):
-[PASTE THE CODE FROM "Copy badge" OR "Copy for your AI" HERE]
+1. Frontend (`frontend/src/App.jsx` and `frontend/index.html`):
+- Remove the "Other payment options" button/link underneath the "Get started" button on all 4 pricing cards.
+- Remove any `<script>` tags, SDK initializations, overlay triggers, or state variables related to Paddle (such as `Paddle.Initialize`, `Paddle.Checkout.open`, `PADDLE_CLIENT_TOKEN`, or `PADDLE_PRICE_ID`).
+- Ensure the footer text below the pricing cards reads "One-time payment. Secure checkout handled by AgentaOS in your local currency." instead of showing "AgentaOS checkout is not configured." unless someone actually clicks "Get started" without a URL set.
 
-2. Checkout Links:
-- Update the "Get started" pricing buttons so they open the AgentaOS checkout URLs (or accept an `AGENTAOS_CHECKOUT_URL` config) and append `?email=${encodeURIComponent(userEmail)}` if an email input is used.
+2. Backend (`backend/src/server.js`, `backend/src/payments.js`, `backend/src/database.js`):
+- Remove all Paddle webhook routes (e.g., `/api/webhooks/paddle`), Paddle signature verification functions, and Paddle environment variable checks (`PADDLE_API_KEY`, `PADDLE_WEBHOOK_SECRET`, `PADDLE_CLIENT_TOKEN`, etc.).
+- Keep only `agentaos` (and manual admin/test generation) in the payment logic while preserving existing database migration compatibility so old records don't crash the app.
 
-3. Backend Webhook (`server.js` / `index.js`):
-- Add a POST route `/api/webhooks/agentaos` that reads the raw request body, verifies the HMAC-SHA256 signature from headers (`x-agentaos-signature` or `svix-signature` / `webhook-signature`) using `process.env.AGENTAOS_WEBHOOK_SECRET`, and when a payment succeeds (`payment.succeeded` or `checkout.completed`), extracts the customer email and plan duration (1 Month = €59, 6 Months = €295, 9 Months = €413, 1 Year = €531), generates the license key using our existing key generator function, saves it, and sends the license email.
+3. Tests (`backend/test/payments.test.js`, `backend/test/database.test.js`):
+- Remove or update any unit tests that specifically test Paddle webhook handlers or Paddle config validation, and ensure all tests pass with `npm test`.

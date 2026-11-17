@@ -1,7 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { Link, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { closePaddleCheckout, openPaddleCheckout, openPaddleTransaction } from './paddle.js';
-import { normalizePaddlePaymentConfig } from './payment-config.js';
+import { useEffect, useState } from 'react';
+import { Link, NavLink, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
 
 const plans = [
   { id: '1m', days: '1 Month', title: 'SkinPreview Studio Pro — 1 Month', price: '€59', detail: 'One month of access' },
@@ -31,14 +29,6 @@ const productFeatures = [
   }
 ];
 
-function formatPrice(price) {
-  if (!price) return null;
-  return new Intl.NumberFormat(undefined, {
-    style: 'currency',
-    currency: price.currency
-  }).format(Number(price.amount));
-}
-
 async function api(path, options = {}) {
   const response = await fetch(path, {
     ...options,
@@ -60,69 +50,6 @@ async function api(path, options = {}) {
     throw error;
   }
   return result;
-}
-
-function finishPaddleCheckout(transactionId, navigate) {
-  if (!transactionId) {
-    window.setTimeout(() => {
-      try {
-        closePaddleCheckout();
-      } finally {
-        navigate('/success?provider=paddle');
-      }
-    }, 3000);
-    return;
-  }
-
-  const statusUrl = `/api/checkout-status?provider=paddle&transactionId=${encodeURIComponent(transactionId)}`;
-  void (async () => {
-    const deadline = Date.now() + 2500;
-    while (Date.now() < deadline) {
-      try {
-        const status = await api(statusUrl);
-        if (status.status === 'completed') return;
-      } catch (error) {
-        console.error('Could not prefetch Paddle checkout status:', error);
-        return;
-      }
-      await new Promise((resolve) => window.setTimeout(resolve, 500));
-    }
-  })();
-
-  window.setTimeout(() => {
-    try {
-      closePaddleCheckout();
-    } finally {
-      navigate(`/success?provider=paddle&transactionId=${encodeURIComponent(transactionId)}`);
-    }
-  }, 3000);
-}
-
-const sdkLoads = new Map();
-
-function loadSdk(url, globalName) {
-  if (window[globalName]) {
-    return Promise.resolve(window[globalName]);
-  }
-  if (sdkLoads.has(url)) {
-    return sdkLoads.get(url);
-  }
-
-  const loading = new Promise((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = url;
-    script.async = true;
-    script.onload = () => window[globalName]
-      ? resolve(window[globalName])
-      : reject(new Error(`${globalName} did not initialize`));
-    script.onerror = () => reject(new Error(`Could not load ${globalName}`));
-    document.head.appendChild(script);
-  }).catch((error) => {
-    sdkLoads.delete(url);
-    throw error;
-  });
-  sdkLoads.set(url, loading);
-  return loading;
 }
 
 function Header() {
@@ -163,14 +90,13 @@ function Footer() {
 
 function LandingPage() {
   const [paymentConfig, setPaymentConfig] = useState(null);
-  const [configError, setConfigError] = useState('');
   const [checkoutError, setCheckoutError] = useState('');
 
   useEffect(() => {
     let active = true;
     api('/api/payment-config')
       .then((config) => { if (active) setPaymentConfig(config); })
-      .catch((error) => { if (active) setConfigError(error.message); });
+      .catch((error) => { console.error('Could not load AgentaOS checkout configuration:', error); });
     return () => { active = false; };
   }, []);
 
@@ -212,13 +138,9 @@ function LandingPage() {
                 <button
                   className={highlighted ? 'button button-primary button-full' : 'button button-outline button-full'}
                   onClick={() => buyPlan(plan.id)}
-                  disabled={!paymentConfig?.agentaosCheckoutUrl}
                 >
                   Get started
                 </button>
-                <Link className="text-link plan-alternate-checkout" to={`/checkout?tier=${plan.id}`}>
-                  Other payment options
-                </Link>
                 <div className="plan-divider" />
                 <h3 className="included-heading">Included with every license</h3>
                 <ul className="plan-features">
@@ -230,11 +152,7 @@ function LandingPage() {
             );
           })}
         </section>
-        {configError
-          ? <p className="price-note" role="alert">Payment options could not be loaded: {configError}</p>
-          : !paymentConfig?.agentaosCheckoutUrl
-            ? <p className="price-note" role="alert">AgentaOS checkout is not configured.</p>
-            : <p className="price-note">Secure checkout. Total is displayed in your local currency.</p>}
+        <p className="price-note">One-time payment. Secure checkout handled by AgentaOS in your local currency.</p>
         {checkoutError && <p className="form-error" role="alert">{checkoutError}</p>}
         <p className="payment-note">Your SkinPreview Studio Pro License key appears after payment confirmation and is also emailed to you.</p>
       </main>
@@ -272,176 +190,6 @@ function FeatureCheck() {
   );
 }
 
-function CheckoutPage() {
-  const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-  const [paymentConfig, setPaymentConfig] = useState(null);
-  const [provider, setProvider] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const paypalButtonsRef = useRef(null);
-  const paddleListenerRef = useRef(null);
-  const tier = searchParams.get('tier') || '1m';
-  const licenseRef = searchParams.get('license');
-  const selected = plans.find((plan) => plan.id === tier);
-
-  useEffect(() => () => paddleListenerRef.current?.(), []);
-
-  useEffect(() => {
-    let active = true;
-    api('/api/payment-config')
-      .then((config) => { if (active) setPaymentConfig(config); })
-      .catch((configError) => { if (active) setError(configError.message); });
-    return () => { active = false; };
-  }, []);
-
-  async function beginPaddleCheckout() {
-    setProvider('paddle');
-    setBusy(true);
-    setError('');
-    try {
-      const checkout = await api('/api/checkout/paddle', {
-        method: 'POST',
-        body: JSON.stringify({ tier, ...(licenseRef ? { licenseRef } : {}) })
-      });
-      paddleListenerRef.current = await openPaddleCheckout(
-        {
-          token: paymentConfig.paddleClientToken,
-          environment: paymentConfig.paddleEnvironment
-        },
-        checkout,
-        (event) => {
-          if (event.name === 'checkout.completed') {
-            const transactionId = event.data?.transaction_id
-              || event.data?.transactionId;
-            finishPaddleCheckout(transactionId, navigate);
-          } else if (event.name === 'checkout.closed') {
-            setError('Checkout was closed. No payment was made.');
-            setBusy(false);
-          } else if (
-            event.name === 'checkout.error' ||
-            event.name === 'checkout.payment.error' ||
-            event.name === 'checkout.payment.failed'
-          ) {
-            console.error('Paddle checkout error:', event.name, event.code);
-            setError(paymentConfig.paypalEnabled
-              ? 'Paddle checkout encountered an error. Please try again or choose PayPal.'
-              : 'Paddle checkout encountered an error. Please try again.');
-            setBusy(false);
-          } else if (event.type === 'checkout.warning') {
-            console.warn('Paddle checkout warning:', event.detail);
-          }
-        }
-      );
-      setBusy(false);
-    } catch (checkoutError) {
-      if (checkoutError.message.includes('sign in')) {
-        navigate('/account');
-        return;
-      }
-      setError(checkoutError.message);
-      setBusy(false);
-    }
-  }
-
-  useEffect(() => {
-    if (provider !== 'paypal' || !paymentConfig?.paypalEnabled || !paypalButtonsRef.current) {
-      return undefined;
-    }
-
-    let active = true;
-    let buttons;
-    const sdkUrl = new URL('https://www.paypal.com/sdk/js');
-    sdkUrl.searchParams.set('client-id', paymentConfig.paypalClientId);
-    sdkUrl.searchParams.set('currency', paymentConfig.paypalCurrency);
-    sdkUrl.searchParams.set('intent', 'capture');
-    sdkUrl.searchParams.set('components', 'buttons');
-
-    loadSdk(sdkUrl.toString(), 'paypal')
-      .then((paypal) => {
-        if (!active) return;
-        buttons = paypal.Buttons({
-          createOrder: async () => {
-            const order = await api('/api/paypal/create-order', {
-              method: 'POST',
-              body: JSON.stringify({ tier, ...(licenseRef ? { licenseRef } : {}) })
-            });
-            return order.orderId;
-          },
-          onApprove: async (data) => {
-            setBusy(true);
-            setError('');
-            try {
-              await api('/api/paypal/capture-order', {
-                method: 'POST',
-                body: JSON.stringify({ orderId: data.orderID })
-              });
-              navigate(`/success?provider=paypal&transactionId=${encodeURIComponent(data.orderID)}`);
-            } catch (captureError) {
-              setError(captureError.message);
-              setBusy(false);
-            }
-          },
-          onError: (paypalError) => {
-            setError(paypalError?.message || 'PayPal checkout could not be completed.');
-            setBusy(false);
-          }
-        });
-        return buttons.render(paypalButtonsRef.current);
-      })
-      .catch((sdkError) => {
-        if (active) setError(sdkError.message);
-      });
-
-    return () => {
-      active = false;
-      if (buttons) {
-        buttons.close().catch((closeError) => {
-          console.error('Could not close PayPal checkout buttons:', closeError);
-        });
-      }
-    };
-  }, [provider, paymentConfig, tier, licenseRef, navigate]);
-
-  const price = paymentConfig?.paypalPrices?.[tier];
-  const displayPrice = formatPrice(price) || selected?.price || '$__.__';
-
-  return (
-    <main className="narrow-page">
-      <Link className="back-link" to={licenseRef ? '/account' : '/'}>← Back</Link>
-      <div className="eyebrow">SECURE CHECKOUT</div>
-      <h1>One last step.</h1>
-      <p className="muted">{paymentConfig?.paypalEnabled
-        ? 'Choose a provider below. Paddle opens its secure card checkout; PayPal uses its official payment buttons.'
-        : 'Paddle opens its secure card checkout.'}</p>
-      <div className="checkout-card">
-        <div><span className="eyebrow">{licenseRef ? 'RENEWAL LICENSE' : 'YOUR LICENSE'}</span><h2>{selected?.title || 'SkinPreview Studio Pro License'}</h2></div>
-        <span className="checkout-placeholder">{displayPrice}</span>
-        <p>{licenseRef ? 'The time will be added to your existing license after payment.' : 'Your new license key will be emailed after payment.'}</p>
-        <div className="checkout-options">
-          {paymentConfig?.paddleEnabled && (
-            <button className="button button-primary button-full" onClick={beginPaddleCheckout} disabled={busy}>
-              {busy && provider === 'paddle' ? 'Opening Paddle…' : 'Pay with card (Paddle)'} <span>↗</span>
-            </button>
-          )}
-          {paymentConfig?.paypalEnabled && (
-            <button className="button button-outline button-full" onClick={() => { setProvider('paypal'); setError(''); }} disabled={busy}>
-              Pay with PayPal <span>↗</span>
-            </button>
-          )}
-        </div>
-        {provider === 'paypal' && <div className="paypal-buttons" ref={paypalButtonsRef} aria-label="PayPal checkout buttons" />}
-        {!paymentConfig && !error && <p className="form-hint">Loading payment options…</p>}
-        {paymentConfig && !paymentConfig.paddleEnabled && !paymentConfig.paypalEnabled && (
-          <p className="form-hint" role="status">Payment options are being configured. Please check back soon.</p>
-        )}
-        {error && <p className="form-error" role="alert">{error}</p>}
-        {searchParams.has('cancelled') && <p className="form-hint">Checkout was cancelled; no payment was made.</p>}
-      </div>
-    </main>
-  );
-}
-
 function SuccessPage() {
   const [searchParams] = useSearchParams();
   const [checkout, setCheckout] = useState(null);
@@ -456,13 +204,8 @@ function SuccessPage() {
   const validTransactionId = transactionId && /^[A-Za-z0-9_-]{1,128}$/.test(transactionId)
     ? transactionId
     : null;
-  const requestedProvider = searchParams.get('provider');
-  const provider = ['paypal', 'agentaos'].includes(requestedProvider)
-    ? requestedProvider
-    : 'paddle';
-  const providerTransactionIdValid = provider === 'paddle'
-    ? Boolean(validTransactionId && /^txn_[a-z0-9]{20,35}$/i.test(validTransactionId))
-    : Boolean(validTransactionId && /^[A-Za-z0-9_-]{1,128}$/.test(validTransactionId));
+  const provider = 'agentaos';
+  const providerTransactionIdValid = Boolean(validTransactionId);
 
   useEffect(() => {
     if (!providerTransactionIdValid) return undefined;
@@ -727,7 +470,6 @@ function AdminTestPage() {
 }
 
 function AdminPage() {
-  const navigate = useNavigate();
   const [secret, setSecret] = useState('');
   const [authenticated, setAuthenticated] = useState(false);
   const [days, setDays] = useState('30');
@@ -736,8 +478,6 @@ function AdminPage() {
   const [note, setNote] = useState('');
   const [license, setLicense] = useState(null);
   const [licenses, setLicenses] = useState([]);
-  const [paymentConfig, setPaymentConfig] = useState(null);
-  const [testEmail, setTestEmail] = useState('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -753,12 +493,8 @@ function AdminPage() {
   }
 
   async function loadDashboard() {
-    const [licenseResult, config] = await Promise.all([
-      adminApi('/api/admin/licenses'),
-      api('/api/payment-config')
-    ]);
+    const licenseResult = await adminApi('/api/admin/licenses');
     setLicenses(licenseResult.licenses);
-    setPaymentConfig(config);
   }
 
   async function login(event) {
@@ -771,12 +507,10 @@ function AdminPage() {
         body: JSON.stringify({ secret })
       });
       setAuthenticated(true);
-      const [licenseResult, config] = await Promise.all([
-        api('/api/admin/licenses', { headers: { 'x-admin-secret': secret } }),
-        api('/api/payment-config')
-      ]);
+      const licenseResult = await api('/api/admin/licenses', {
+        headers: { 'x-admin-secret': secret }
+      });
       setLicenses(licenseResult.licenses);
-      setPaymentConfig(config);
     } catch (requestError) {
       setAuthenticated(false);
       setError(requestError.message);
@@ -820,48 +554,6 @@ function AdminPage() {
       });
       setMessage(`Hardware binding reset for ${key}.`);
       await loadDashboard();
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function startTestPayment(event) {
-    event.preventDefault();
-    if (!window.confirm(
-      'Paddle will charge €1.00 if this site is configured for production. Continue?'
-    )) return;
-    setBusy(true);
-    setError('');
-    setMessage('');
-    try {
-      const result = await adminApi('/api/admin/test-checkout', {
-        method: 'POST',
-        body: JSON.stringify({ email: testEmail })
-      });
-      const eventHandler = (eventData) => {
-        if (eventData.name === 'checkout.completed') {
-          const transactionId = eventData.data?.transaction_id
-            || eventData.data?.transactionId
-            || result.transactionId;
-          finishPaddleCheckout(transactionId, navigate);
-        }
-      };
-      const config = normalizePaddlePaymentConfig(paymentConfig);
-      if (result.priceId) {
-        await openPaddleCheckout(config, {
-          priceId: result.priceId,
-          customerEmail: result.checkoutEmail,
-          customData: result.customData
-        }, eventHandler);
-      } else {
-        await openPaddleTransaction(config, {
-          transactionId: result.transactionId,
-          customerEmail: result.checkoutEmail
-        }, eventHandler);
-      }
-      setMessage(`Checkout opened in ${result.environment} mode.`);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -944,18 +636,6 @@ function AdminPage() {
           <button className="button button-outline" onClick={() => copyLicenseKey(license.licenseKey)}>Copy Key</button>
         </section>
       )}
-      <form className="admin-test-card" onSubmit={startTestPayment}>
-        <h2>Test €1.00 Payment (Paddle Checkout)</h2>
-        <p className="form-hint">
-          Mode: {paymentConfig?.paddleEnvironment || 'Paddle unavailable'}.
-          A completed checkout creates a one-day test key and sends the normal license email.
-        </p>
-        <label htmlFor="admin-payment-email">Checkout email</label>
-        <input id="admin-payment-email" type="email" maxLength="254" required value={testEmail} onChange={(event) => setTestEmail(event.target.value)} />
-        <button className="button button-primary button-full" disabled={busy || !paymentConfig?.paddleEnabled}>
-          {busy ? 'Opening checkout…' : 'Test €1.00 Live Payment'}
-        </button>
-      </form>
       <section className="admin-test-card admin-license-list" aria-label="Existing licenses">
         <h2>Existing Keys / Reset HWID</h2>
         {licenses.length === 0 && <p className="form-hint">No licenses found.</p>}
@@ -987,7 +667,6 @@ function AccountPage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [resetting, setResetting] = useState('');
-  const navigate = useNavigate();
 
   async function loadAccount() {
     try {
@@ -1104,7 +783,6 @@ function AccountPage() {
                     <button className="button button-outline" onClick={() => resetHardware(license.licenseRef)} disabled={resetting === license.licenseRef}>
                       {resetting === license.licenseRef ? 'Moving…' : 'Move to a new PC'}
                     </button>
-                    <button className="text-link" onClick={() => navigate(`/checkout?tier=1m&license=${license.licenseRef}`)}>Renew ↗</button>
                   </div>
                 </article>
               ))}
@@ -1181,8 +859,8 @@ const legalPolicies = {
       ['The service', 'A purchase provides a time-limited SkinPreview Studio Pro License for SkinPreview Studio, a standalone 3D asset and texture preview utility for digital creators. Each license is a one-time purchase and does not renew automatically. A license is intended for one device; an account holder can clear its hardware binding once every 24 hours.'],
       ['Delivery and activation', 'After the payment provider confirms a purchase, a license key is stored with the account and displayed on the checkout confirmation page when available. A copy is also sent to the email address used at checkout. Enter the key in SkinPreview Studio to activate the license on one device.'],
       ['Acceptable use', 'You are responsible for protecting your license key and using SkinPreview Studio and any third-party services lawfully. These terms do not limit consumer rights that cannot legally be excluded.'],
-      ['Payments and availability', 'Payments are processed by Paddle or PayPal. Their checkout, privacy, and payment terms also apply to the parts of your transaction they handle. We may update or maintain the website and software; these terms do not limit consumer rights that cannot legally be excluded.'],
-      ['Questions', 'For purchase or account questions, contact SkinPreview Studio Pro Support at support@skinpreviewstudio.com. Include your purchase email and Paddle or PayPal receipt.']
+      ['Payments and availability', 'Payments are processed through AgentaOS checkout. Its checkout, privacy, and payment terms also apply to the parts of your transaction it handles. We may update or maintain the website and software; these terms do not limit consumer rights that cannot legally be excluded.'],
+      ['Questions', 'For purchase or account questions, contact SkinPreview Studio Pro Support at support@skinpreviewstudio.com. Include your purchase email and transaction reference.']
     ]
   },
   '/privacy': {
@@ -1192,7 +870,7 @@ const legalPolicies = {
       ['Who is responsible', 'SkinPreview Studio is responsible for handling the personal information described in this policy. For privacy questions or requests, email support@skinpreviewstudio.com.'],
       ['Information we handle', 'For license activation and support, we process the checkout email address and the hardware identifier (HWID) used to bind a license to a PC. We also retain the license key, purchase provider and transaction reference, license status and expiry, and account sign-in code hashes needed to deliver purchases and operate account features. The website may process limited request metadata for security. We do not receive or store full payment-card details.'],
       ['How information is used', 'We use this information to confirm purchases, deliver and validate licenses, provide account access, send sign-in and license emails, support the once-per-24-hour hardware reset, and protect the service.'],
-      ['Service providers', 'Paddle or PayPal processes payment details as applicable; Paddle acts as Merchant of Record for Paddle transactions. Transactional email is delivered through our configured email provider. These providers handle information under their own terms and privacy policies.'],
+      ['Service providers', 'AgentaOS processes payment details for checkout. Transactional email is delivered through our configured email provider. These providers handle information under their own terms and privacy policies.'],
       ['Storage and security', 'License, transaction-reference, and account records are retained as needed to operate the purchased service and provide support. We use access controls and security measures intended to protect these records, but no internet service can guarantee absolute security.'],
       ['Your choices', 'You may use your account to review license status and expiry or request an eligible hardware reset. For privacy questions or requests, email support@skinpreviewstudio.com.'],
     ]
@@ -1204,8 +882,8 @@ const legalPolicies = {
       ['One-time purchases', 'SkinPreview Studio Pro Licenses are one-time digital software purchases and do not renew automatically. There is no recurring subscription to cancel.'],
       ['14-day right to cancel', 'If you are a consumer, you may cancel your purchase within 14 days from the day the contract is concluded, without giving a reason, subject to applicable law. To exercise this right, send us a clear statement before the cancellation period expires.'],
       ['Digital content', 'If you expressly request that digital content be supplied during the 14-day cancellation period, your cancellation right may end once supply begins only where applicable law permits and after you have given the required express consent and acknowledged that consequence. No general activation rule removes statutory cancellation rights.'],
-      ['How to request a refund', 'Email SkinPreview Studio Pro Support at support@skinpreviewstudio.com with your purchase email and transaction reference. Paddle is the Merchant of Record for Paddle purchases and handles the payment and refund process under its applicable terms. For PayPal purchases, contact us with your receipt and we will assist with the payment provider process.'],
-      ['Consumer rights', 'Nothing in this policy limits mandatory consumer rights. Where Paddle is Merchant of Record, Paddle’s applicable consumer terms and refund process also apply.']
+      ['How to request a refund', 'Email SkinPreview Studio Pro Support at support@skinpreviewstudio.com with your purchase email and transaction reference. We will assist with the applicable payment-provider refund process.'],
+      ['Consumer rights', 'Nothing in this policy limits mandatory consumer rights. AgentaOS checkout terms may also apply to the payment-provider process.']
     ]
   }
 };
@@ -1243,7 +921,6 @@ export default function App() {
         <Route path="/admin" element={<AdminPage />} />
         <Route path="/admin/*" element={<AdminPage />} />
         <Route path="/" element={<LandingPage />} />
-        <Route path="/checkout" element={<CheckoutPage />} />
         <Route path="/welcome" element={<SuccessPage />} />
         <Route path="/success" element={<SuccessPage />} />
         <Route path="/admin-test" element={<AdminTestPage />} />

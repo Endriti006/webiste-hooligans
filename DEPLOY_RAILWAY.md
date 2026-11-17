@@ -30,22 +30,8 @@ Set these variables in the service's **Variables** panel:
 | --- | --- |
 | `LICENSE_DB_PATH` | `/data/licenses.db` |
 | `PRIVATE_KEY_XML` | The complete RSA private-key XML expected by `website/app.py`; store it as a secret and never commit it |
-| `PADDLE_API_KEY` | Paddle API key |
-| `PADDLE_WEBHOOK_SECRET` | Paddle notification destination signature secret |
-| `PADDLE_CLIENT_TOKEN` | Public Paddle.js client token; use a `test_` token for sandbox |
-| `PADDLE_ENV` | Required: `sandbox` for testing or `production` for live Paddle |
-| `PADDLE_PRICE_1M` | Paddle Price ID for the 1-month pass (30 days) |
-| `PADDLE_PRICE_6M` | Paddle Price ID for the 6-month pass (180 days) |
-| `PADDLE_PRICE_9M` | Paddle Price ID for the 9-month pass (270 days) |
-| `PADDLE_PRICE_12M` | Paddle Price ID for the 1-year pass (365 days) |
-| `PAYPAL_CLIENT_ID` | Optional; set together with `PAYPAL_CLIENT_SECRET` to enable PayPal |
-| `PAYPAL_CLIENT_SECRET` | Optional; set together with `PAYPAL_CLIENT_ID` to enable PayPal |
-| `PAYPAL_ENV` | Required when PayPal is enabled: `live` or `sandbox` |
-| `PAYPAL_CURRENCY` | PayPal currency when enabled, e.g. `USD` |
-| `PAYPAL_PRICE_1M` | PayPal fixed amount for the 1-month pass; required when enabled |
-| `PAYPAL_PRICE_6M` | PayPal fixed amount for the 6-month pass; required when enabled |
-| `PAYPAL_PRICE_9M` | PayPal fixed amount for the 9-month pass; required when enabled |
-| `PAYPAL_PRICE_12M` | PayPal fixed amount for the 1-year pass; required when enabled |
+| `AGENTAOS_CHECKOUT_URL` | AgentaOS checkout URL used by all pricing buttons |
+| `AGENTAOS_WEBHOOK_SECRET` | AgentaOS webhook signing secret |
 | `GMAIL_WEBHOOK_URL` | Optional Google Apps Script HTTPS email endpoint; takes priority over SMTP and Resend |
 | `SMTP_USER` | Optional Gmail address used as the primary transactional-email sender |
 | `SMTP_PASS` | Google App Password for `SMTP_USER` (requires Google 2-Step Verification) |
@@ -57,36 +43,23 @@ Set these variables in the service's **Variables** panel:
 | `TRUST_PROXY` | `1` to trust Railway's single reverse-proxy hop |
 
 Railway supplies `PORT`; do not override it. The image sets
-`NODE_ENV=production`. The four `PADDLE_PRICE_*` IDs map to 30, 180, 270, and
-365 days. PayPal `PAYPAL_PRICE_*` values are one-time amount strings in the
-configured currency. Keep provider amounts synchronized; the current catalog
-uses EUR 50, 250, 350, and 450.
+`NODE_ENV=production`. AgentaOS checkout tiers are one-time purchases: €59 for
+1 month (30 days), €295 for 6 months (180 days), €413 for 9 months (270 days),
+and €531 for 1 year (365 days). Keep the AgentaOS product amounts synchronized
+with the webhook's tier mapping.
 
-PayPal is optional while setting up Paddle. Leave both PayPal client
-credentials unset to run Paddle-only; if either is set, provide both along
-with `PAYPAL_ENV` and all four PayPal prices. With PayPal disabled, its checkout
-button is hidden and its API endpoints return unavailable; Paddle checkout and
-webhook processing continue normally.
-
-After deployment, configure a Paddle notification destination at
-`https://YOUR_PUBLIC_DOMAIN/api/paddle-webhook` and subscribe to
-`transaction.completed`.
-
-In Paddle, open **Checkout > Checkout configuration** and set the **Default
-payment link** to your sandbox checkout page while testing. Use a real,
-approved domain for live checkout; `localhost` is acceptable only in sandbox.
-The pricing page previews the four configured one-time prices in the visitor's
-local currency and opens the matching price in a one-page Paddle overlay.
+After deployment, configure AgentaOS to send `payment.succeeded` and/or
+`checkout.completed` webhooks to
+`https://YOUR_PUBLIC_DOMAIN/api/webhooks/agentaos`, and set the destination's
+signing secret in `AGENTAOS_WEBHOOK_SECRET`.
 
 ## Request routing
 
 The Express API's existing routes are:
 
-- `POST /api/paddle-webhook`
+- `POST /api/webhooks/agentaos`
 - `GET /api/payment-config`
-- `POST /api/checkout/paddle`
-- `POST /api/paypal/create-order`
-- `POST /api/paypal/capture-order`
+- `GET /api/checkout-status`
 - `POST /api/account/request-login`
 - `POST /api/account/login`
 - `POST /api/account/logout`

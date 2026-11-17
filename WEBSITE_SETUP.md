@@ -31,8 +31,7 @@ rows remain intact, while the old provider-specific event history is not kept.
 
 - Node.js 20.19+ (or 22.12+; required by the frontend build tooling)
 - The existing Python license server and its initialized `licenses.db`
-- A Paddle account with four one-time prices and a notification destination
-- Optional: a PayPal Business account with REST API credentials
+- An AgentaOS checkout URL and webhook signing secret
 - A Resend account and verified sender address
 
 Copy `website/.env.example` to `website/.env` and set:
@@ -40,19 +39,11 @@ Copy `website/.env.example` to `website/.env` and set:
 | Variable | Purpose |
 | --- | --- |
 | `PORT` | Express listen port (default `3000`) |
-| `APP_URL` | Public frontend base URL used for Paddle and PayPal return links |
+| `APP_URL` | Public website origin allowed to call the backend |
 | `TRUST_PROXY` | Number of trusted reverse proxies; leave `0` for local development and set appropriately behind a proxy |
 | `LICENSE_DB_PATH` | Path to the exact database used by `website/app.py`; relative paths resolve from `website/` |
-| `PADDLE_API_KEY` | Paddle API key used by the official server SDK |
-| `PADDLE_WEBHOOK_SECRET` | Notification destination secret used by SDK signature verification |
-| `PADDLE_CLIENT_TOKEN` | Public Paddle.js client-side token, returned by the payment-config endpoint |
-| `PADDLE_ENV` | `sandbox` for testing or `production` for live Paddle |
-| `PADDLE_PRICE_1M`, `PADDLE_PRICE_6M`, `PADDLE_PRICE_9M`, `PADDLE_PRICE_12M` | Distinct Paddle price IDs mapped to 30, 180, 270, and 365 license days |
-| `PAYPAL_CLIENT_ID` | Optional PayPal REST application client ID; required together with the secret to enable PayPal |
-| `PAYPAL_CLIENT_SECRET` | Optional PayPal REST application secret; required together with the client ID to enable PayPal |
-| `PAYPAL_ENV` | Required when PayPal is enabled: `sandbox` or `live` |
-| `PAYPAL_CURRENCY` | PayPal currency when enabled (three-letter code; defaults to `USD`) |
-| `PAYPAL_PRICE_1M`, `PAYPAL_PRICE_6M`, `PAYPAL_PRICE_9M`, `PAYPAL_PRICE_12M` | Required when PayPal is enabled: positive one-time amounts matching the Paddle tiers |
+| `AGENTAOS_CHECKOUT_URL` | AgentaOS checkout URL; the website adds the selected `tier` query parameter |
+| `AGENTAOS_WEBHOOK_SECRET` | Secret used to verify AgentaOS webhook signatures |
 | `GMAIL_WEBHOOK_URL` | Optional highest-priority HTTPS Google Apps Script email webhook |
 | `SMTP_USER`, `SMTP_PASS` | Optional primary Gmail SMTP sender; use a Google App Password, not your account password |
 | `SMTP_PORT` | Gmail SMTP port (`465` for implicit TLS, or `587` for STARTTLS; defaults to `465`) |
@@ -64,33 +55,16 @@ When `GMAIL_WEBHOOK_URL` is configured, license and sign-in email is sent throug
 that HTTPS endpoint ahead of SMTP or Resend. The Apps Script should accept a
 JSON POST containing `to`, `subject`, `html`, and `text`, and send using Gmail.
 
-Paddle prices are created in Paddle and used by Paddle.js as hosted checkout
-items. Each checkout is a one-time purchase; license durations are approximated
-as 30, 180, 270, and 365 days. PayPal prices are configured as amounts in
-`PAYPAL_PRICE_*`; the backend creates a PayPal Orders API v2 one-time `CAPTURE`
-order and verifies its completed capture and exact amount/currency before
-issuing a key. Keep amounts and EUR currency synchronized between Paddle and
-PayPal.
-
-PayPal is optional. Leave both `PAYPAL_CLIENT_ID` and
-`PAYPAL_CLIENT_SECRET` unset to run with Paddle only; if either credential is
-set, both credentials plus the PayPal environment and all four PayPal amounts
-must be configured. PayPal checkout is hidden in the website and its API
-routes return unavailable while disabled.
-
-For local sandbox checkout, create a **client-side token** under Paddle
-Sandbox > My account > Settings > Authentication > Client-side tokens, then set
-`PADDLE_CLIENT_TOKEN` to that `test_...` token and `PADDLE_ENV=sandbox` in
-`website/.env`. The backend returns only this public token to the browser;
-`PADDLE_API_KEY` and `PADDLE_WEBHOOK_SECRET` remain server-only. The four
-pricing-page buttons open Paddle Checkout directly. When a valid website
-session exists, the backend obtains the account email from the signed session,
-prefills checkout, and signs the account association in Paddle custom data.
+The four pricing tiers are one-time AgentaOS checkouts: €59 for 1 month,
+€295 for 6 months, €413 for 9 months, and €531 for 1 year. The webhook maps
+the confirmed EUR amount (or an explicit plan label) to a 30-, 180-, 270-, or
+365-day license. Keep the configured AgentaOS products and amounts in sync with
+these tiers.
 
 Run locally from the `website` directory with `npm run dev`. The frontend runs
 at `http://localhost:5173` and proxies API requests to the backend on port
-`3000`. Sandbox checkout requires a complete `website/.env`, a working shared
-license database, and a configured default payment link in Paddle Sandbox.
+`3000`. Checkout requires `AGENTAOS_CHECKOUT_URL`; webhook fulfillment also
+requires `AGENTAOS_WEBHOOK_SECRET` and a working shared license database.
 
 The IP/email rate limiter is in memory and therefore only coordinates limits
 within one Node process. Run a single backend instance, or replace it with a
@@ -101,34 +75,21 @@ Windows value can be an absolute path such as
 `C:\path\to\project\website\licenses.db`. Relative paths are resolved from the
 `website` directory. Never commit real API keys or secrets.
 
-## Configure Paddle and PayPal
+## Configure AgentaOS
 
-In Paddle, create four one-time prices in EUR: 1 month (30 days) for €50,
-6 months (180 days) for €250, 9 months (270 days) for €350, and 1 year
-(365 days) for €450. Copy their unique `pri_` IDs into `PADDLE_PRICE_1M`,
-`PADDLE_PRICE_6M`, `PADDLE_PRICE_9M`, and `PADDLE_PRICE_12M`. Set
-`PADDLE_ENV=sandbox` while testing, then
-`production` for live checkout. Paddle.js uses the public `PADDLE_CLIENT_TOKEN`
-through the backend's `/api/payment-config` endpoint.
+Set `AGENTAOS_CHECKOUT_URL` to the checkout URL configured for the product.
+The pricing page adds a `tier` parameter (`1m`, `6m`, `9m`, or `12m`) when
+opening checkout.
 
-Create a Paddle notification destination at
-`https://YOUR_DOMAIN/api/paddle-webhook`, subscribe to
-`transaction.completed`, and set the destination's secret as
-`PADDLE_WEBHOOK_SECRET`. The official Paddle Node SDK verifies the
-`paddle-signature` against the raw webhook body before processing it.
+Configure AgentaOS to send `payment.succeeded` or `checkout.completed` webhooks
+to `https://YOUR_DOMAIN/api/webhooks/agentaos`, and set the webhook signing
+secret as `AGENTAOS_WEBHOOK_SECRET`. The backend verifies the raw request body
+using HMAC-SHA256; it accepts the `x-agentaos-signature`,
+`webhook-signature`, and standard Svix signature headers.
 
-In PayPal Developer Dashboard, create a REST app and set its client ID and
-secret in `PAYPAL_CLIENT_ID` and `PAYPAL_CLIENT_SECRET`. Use `PAYPAL_ENV=sandbox`
-and sandbox credentials during testing; set `PAYPAL_ENV=live` and live
-credentials for production. Set `PAYPAL_CURRENCY` and the four
-`PAYPAL_PRICE_*` amounts. PayPal checkout uses the official
-`@paypal/paypal-server-sdk` with Orders API v2 create, get, and capture calls;
-these are one-time payments, not subscriptions.
-
-Payment issuances are stored in the provider-neutral `processed_payments`
-table and marked with `payment_provider` and `provider_event_id` on the
-associated license. Provider retries do not issue duplicate keys or renewals;
-failed email delivery can be retried.
+Payment issuances are stored in `processed_payments` with the provider and
+event ID. Duplicate webhook deliveries do not issue additional keys, and
+failed license-email delivery can be retried through checkout status polling.
 
 ## Run locally
 
@@ -183,10 +144,9 @@ failed email delivery can be retried.
 
    This starts the Node backend and Vite frontend. Vite serves
    `http://localhost:5173` and proxies `/api` requests to Express on port 3000.
-5. For Paddle webhook testing, configure the sandbox notification destination
-   to reach `http://localhost:3000/api/paddle-webhook`, using the Paddle
-   destination secret as `PADDLE_WEBHOOK_SECRET`. For local payment testing,
-   use Paddle sandbox prices and PayPal sandbox buyer/business accounts.
+5. For webhook testing, configure the AgentaOS destination to reach
+   `http://localhost:3000/api/webhooks/agentaos` and set its signing secret in
+   `AGENTAOS_WEBHOOK_SECRET`.
 6. To make a production frontend bundle, run `npm run build`. Start the Node
    backend with `npm start`; it serves the built frontend when
    `frontend/dist` exists. Keep the Python service and Node process pointed at

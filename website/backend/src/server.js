@@ -3,8 +3,6 @@ import cookieParser from 'cookie-parser';
 import { config as loadEnvironment } from 'dotenv';
 import http from 'node:http';
 import jwt from 'jsonwebtoken';
-import { Paddle, Environment as PaddleEnvironment } from '@paddle/paddle-node-sdk';
-import { Client as PayPalClient, Environment as PayPalEnvironment, OrdersController } from '@paypal/paypal-server-sdk';
 import { randomInt, createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -12,8 +10,6 @@ import { fileURLToPath } from 'node:url';
 import { createEmailSender, licenseEmail, loginCodeEmail } from './email.js';
 import { openLicenseDatabase } from './database.js';
 import {
-  getPayPalConfiguration,
-  getPaddlePriceConfiguration,
   createAdminTestKeyHandler,
   licenseReference,
   normalizeEmail,
@@ -36,10 +32,6 @@ function requiredEnvironment(name) {
   return value;
 }
 
-const paddleApiKey = process.env.PADDLE_API_KEY?.trim() || '';
-const paddleWebhookSecret = process.env.PADDLE_WEBHOOK_SECRET?.trim() || '';
-const paddleClientToken = process.env.PADDLE_CLIENT_TOKEN?.trim() || '';
-const paddleEnvironment = process.env.PADDLE_ENV?.trim().toLowerCase() || '';
 const agentaosWebhookSecret = process.env.AGENTAOS_WEBHOOK_SECRET?.trim() || '';
 const agentaosCheckoutUrl = process.env.AGENTAOS_CHECKOUT_URL?.trim() || '';
 const jwtSecret = requiredEnvironment('JWT_SECRET');
@@ -68,78 +60,17 @@ if (agentaosCheckoutUrl) {
     throw new Error('AGENTAOS_CHECKOUT_URL must be an absolute HTTP or HTTPS URL');
   }
 }
-let paddle = null;
-let paddleEnabled = false;
-let paddlePriceTiers = new Map();
-if (!paddleApiKey || !paddleWebhookSecret || !paddleClientToken || !paddleEnvironment) {
-  console.warn('Paddle checkout disabled: configure PADDLE_API_KEY, PADDLE_WEBHOOK_SECRET, PADDLE_CLIENT_TOKEN, and PADDLE_ENV.');
-} else {
-  try {
-    if (!['sandbox', 'production'].includes(paddleEnvironment)) {
-      throw new Error('PADDLE_ENV must be either sandbox or production');
-    }
-    if (paddleEnvironment === 'sandbox' && !paddleClientToken.startsWith('test_')) {
-      throw new Error('PADDLE_CLIENT_TOKEN must be a sandbox test_ token when PADDLE_ENV=sandbox');
-    }
-    paddlePriceTiers = getPaddlePriceConfiguration(process.env);
-    paddle = new Paddle(paddleApiKey, {
-      environment: paddleEnvironment === 'sandbox' ? PaddleEnvironment.sandbox : PaddleEnvironment.production
-    });
-    paddleEnabled = true;
-  } catch (error) {
-    console.warn('Paddle checkout disabled:', error.message);
-  }
-}
-let paypalConfiguration;
-try {
-  paypalConfiguration = getPayPalConfiguration(process.env);
-} catch (error) {
-  console.warn('PayPal checkout disabled:', error.message);
-  paypalConfiguration = {
-    enabled: false,
-    clientId: null,
-    clientSecret: null,
-    environment: null,
-    currency: 'USD',
-    prices: new Map()
-  };
-}
-const paypalOrders = paypalConfiguration.enabled
-  ? new OrdersController(new PayPalClient({
-    environment: paypalConfiguration.environment === 'live'
-      ? PayPalEnvironment.Production
-      : PayPalEnvironment.Sandbox,
-    clientCredentialsAuthCredentials: {
-      oAuthClientId: paypalConfiguration.clientId,
-      oAuthClientSecret: paypalConfiguration.clientSecret
-    }
-  }))
-  : null;
 const db = openLicenseDatabase(resolve(websiteRoot, databasePath));
 const sendEmail = createEmailSender();
 void sendEmail.verify();
 const paymentHandlers = createPaymentHandlers({
   db,
   sendEmail,
-  jwtSecret,
-  paddle,
-  paddleWebhookSecret,
-  paddleClientToken,
-  paddleEnvironment,
-  paddlePriceTiers,
   agentaosWebhookSecret,
-  agentaosCheckoutUrl,
-  paddleTestPriceId: process.env.PADDLE_TEST_PRICE_ID,
-  paddleEnabled,
-  paypalEnabled: paypalConfiguration.enabled,
-  paypalOrders,
-  paypalPrices: paypalConfiguration.prices,
-  paypalClientId: paypalConfiguration.clientId,
-  paypalCurrency: paypalConfiguration.currency,
-  appUrl
+  agentaosCheckoutUrl
 });
 const limiter = new InMemoryRateLimiter();
-const adminHandlers = createAdminHandlers({ db, limiter, paddle, jwtSecret });
+const adminHandlers = createAdminHandlers({ db, limiter });
 const app = express();
 const sessionCookieName = 'skinpreview_session';
 const sessionOptions = {
@@ -239,14 +170,6 @@ function authorize(request, response, next) {
   }
 }
 
-function authorizeRenewal(request, response, next) {
-  if (request.body?.licenseRef !== undefined) {
-    authorize(request, response, next);
-    return;
-  }
-  next();
-}
-
 function codeHash(email, code) {
   return createHmac('sha256', jwtSecret).update(`${email}:${code}`).digest('hex');
 }
@@ -331,13 +254,6 @@ app.post(
   asyncHandler(paymentHandlers.agentaosWebhook)
 );
 
-app.post(
-  ['/api/paddle-webhook', '/api/webhooks/paddle'],
-  rateLimitByIp('paddle-webhook', 120, 60 * 1000),
-  express.raw({ type: 'application/json', limit: '256kb' }),
-  asyncHandler(paymentHandlers.paddleWebhook)
-);
-
 app.get('/api/health', (request, response) => {
   response.json({ status: 'ok' });
 });
@@ -352,14 +268,6 @@ app.use((request, response, next) => {
 
 app.use(express.json({ limit: '8kb' }));
 app.use(cookieParser());
-
-function authorizePaddleCheckout(request, response, next) {
-  if (request.body?.licenseRef !== undefined || request.cookies?.[sessionCookieName]) {
-    authorize(request, response, next);
-    return;
-  }
-  next();
-}
 
 app.get('/api/payment-config', paymentHandlers.getPaymentConfig);
 app.post(
@@ -386,11 +294,6 @@ app.post(
     }
   }
 );
-app.post(
-  '/api/admin/test-checkout',
-  adminHandlers.authorize,
-  asyncHandler(adminHandlers.createTestCheckout)
-);
 app.get('/api/checkout-status', attachAccountIfPresent, (request, response, next) => {
   const limits = checkLimits(
     limiter,
@@ -410,24 +313,6 @@ app.get('/api/checkout-status', attachAccountIfPresent, (request, response, next
     next(error);
   }
 });
-app.post(
-  '/api/checkout/paddle',
-  rateLimitByIp('checkout-paddle', 20, 60 * 1000),
-  authorizePaddleCheckout,
-  asyncHandler(paymentHandlers.createPaddleCheckout)
-);
-app.post(
-  '/api/paypal/create-order',
-  rateLimitByIp('checkout-paypal-create', 20, 60 * 1000),
-  authorizeRenewal,
-  asyncHandler(paymentHandlers.createPayPalOrder)
-);
-app.post(
-  '/api/paypal/capture-order',
-  rateLimitByIp('checkout-paypal-capture', 20, 60 * 1000),
-  asyncHandler(paymentHandlers.capturePayPalOrder)
-);
-
 app.post('/api/account/request-login', asyncHandler(async (request, response) => {
   const email = normalizeEmail(request.body?.email);
   const normalizedForLimit = email || 'invalid-address';
