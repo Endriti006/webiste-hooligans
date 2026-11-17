@@ -162,7 +162,7 @@ export function createAdminHandlers({
       }
 
       const basePrice = {
-        description: 'HooligansBot 1-Day Admin Test',
+        description: 'SkinPreview Studio 1-Day Admin Test',
         name: '1-Day Test Access',
         unitPrice: { amount: '100', currencyCode: 'EUR' },
         taxMode: 'account_setting'
@@ -172,7 +172,7 @@ export function createAdminHandlers({
         price: {
           ...basePrice,
           product: {
-            name: 'HooligansBot 1-Day Test',
+            name: 'SkinPreview Studio 1-Day Test',
             taxCategory: 'standard'
           }
         }

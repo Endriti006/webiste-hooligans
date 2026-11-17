@@ -444,7 +444,7 @@ app.post('/api/account/request-login', asyncHandler(async (request, response) =>
   }
 
   response.status(202).json({
-    message: 'If this email has a HooligansBot license, a sign-in code will arrive shortly.'
+    message: 'If this email has a SkinPreview Studio license, a sign-in code will arrive shortly.'
   });
 }));
 
@@ -580,45 +580,6 @@ app.post('/api/account/reset-hwid', authorize, (request, response) => {
   response.json({ message: 'The hardware binding was cleared. You can now activate this key on the new PC.' });
 });
 
-function serveInstaller(filename, contentType) {
-  return (request, response, next) => {
-    if (filename === 'HooligansBot-Setup.exe') {
-      const downloadUrl = process.env.INSTALLER_DOWNLOAD_URL?.trim();
-      if (downloadUrl) {
-        response.redirect(302, downloadUrl);
-        return;
-      }
-    }
-
-    const installerPath = resolve(websiteRoot, 'download', filename);
-    if (!existsSync(installerPath)) {
-      response.status(404).json({ error: `The installer ${filename} has not been uploaded yet.` });
-      return;
-    }
-
-    response
-      .type(contentType)
-      .set('Content-Disposition', `attachment; filename="${filename}"`)
-      .set('X-Content-Type-Options', 'nosniff')
-      .sendFile(installerPath, (error) => {
-        if (!error) return;
-        if (response.headersSent) {
-          response.destroy(error);
-        } else {
-          next(error);
-        }
-      });
-  };
-}
-
-app.get('/download/HooligansBot-Setup.exe', serveInstaller(
-  'HooligansBot-Setup.exe',
-  'application/octet-stream'
-));
-app.get('/download/HooligansBot-Setup.zip', serveInstaller(
-  'HooligansBot-Setup.zip',
-  'application/zip'
-));
 if (existsSync(frontendBuild)) {
   app.get('*', (request, response, next) => {
     if (request.path === '/api' || request.path.startsWith('/api/')) {
@@ -645,5 +606,5 @@ app.use((error, request, response, next) => {
 });
 
 app.listen(port, () => {
-  console.log(`HooligansBot website backend listening on port ${port}`);
+  console.log(`SkinPreview Studio website backend listening on port ${port}`);
 });

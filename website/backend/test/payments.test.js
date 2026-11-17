@@ -308,6 +308,12 @@ test('Paddle checkout returns the exact configured one-time price ID for each ti
     '9m': 'pri_01m561hns8f0e0753pap8mh55q',
     '12m': 'pri_01m561j9anw2bvdhc71vdfpp94'
   };
+  const expectedTitles = {
+    '1m': 'SkinPreview Studio — 1 Month License',
+    '6m': 'SkinPreview Studio — 6 Months License',
+    '9m': 'SkinPreview Studio — 9 Months License',
+    '12m': 'SkinPreview Studio — 1 Year License'
+  };
 
   for (const [tier, priceId] of Object.entries(expected)) {
     const response = await fixture.request('/api/checkout/paddle', {
@@ -316,7 +322,13 @@ test('Paddle checkout returns the exact configured one-time price ID for each ti
       body: JSON.stringify({ tier })
     });
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { priceId, customData: { tier } });
+    assert.deepEqual(await response.json(), {
+      priceId,
+      customData: {
+        tier,
+        product_name: expectedTitles[tier]
+      }
+    });
   }
 });
 
@@ -338,6 +350,7 @@ test('authenticated Paddle checkout pre-fills and signs the server-verified acco
   assert.equal(checkout.customerEmail, 'owner@example.com');
   assert.deepEqual(checkout.customData, {
     tier: '6m',
+    product_name: 'SkinPreview Studio — 6 Months License',
     account_email: 'owner@example.com',
     account_proof: proof
   });
@@ -618,6 +631,7 @@ test('PayPal creates and captures a fixed-price Orders v2 payment once', async (
   assert.equal(payload.intent, 'CAPTURE');
   assert.equal(payload.purchaseUnits[0].amount.currencyCode, 'EUR');
   assert.equal(payload.purchaseUnits[0].amount.value, '350.00');
+  assert.equal(payload.purchaseUnits[0].description, 'SkinPreview Studio — 9 Months License');
   paypalOrder.current.purchaseUnits[0].customId = payload.purchaseUnits[0].customId;
   paypalOrder.current.purchaseUnits[0].payments.captures.push({
     id: 'CAPTURE-123',
