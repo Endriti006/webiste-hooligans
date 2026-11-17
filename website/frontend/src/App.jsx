@@ -4,17 +4,31 @@ import { closePaddleCheckout, getPaddlePricePreviews, openPaddleCheckout, openPa
 import { normalizePaddlePaymentConfig } from './payment-config.js';
 
 const plans = [
-  { id: '1m', days: '1 Month', price: '€50', detail: 'One month of full access' },
-  { id: '6m', days: '6 Months', price: '€250', detail: 'Six months of full access' },
-  { id: '9m', days: '9 Months', price: '€350', detail: 'Nine months of full access' },
-  { id: '12m', days: '1 Year', price: '€450', detail: 'Best for long-term use' }
+  { id: '1m', days: '1 Month', title: 'SkinPreview Studio Pro — 1 Month', price: '€50', detail: 'One month of access' },
+  { id: '6m', days: '6 Months', title: 'SkinPreview Studio Pro — 6 Months', price: '€250', detail: 'Six months of access' },
+  { id: '9m', days: '9 Months', title: 'SkinPreview Studio Pro — 9 Months', price: '€350', detail: 'Nine months of access' },
+  { id: '12m', days: '1 Year', title: 'SkinPreview Studio Pro — 1 Year', price: '€450', detail: 'Best for long-term use' }
 ];
 
-const bundleFeatures = [
-  'HooligansBot focus modes (F2–F5), smart bus recovery, curb climbing, and global anti-stuck watchdog',
-  'SkinPreview in-game skin and class preview UI (F6)',
-  'One-click Windows installer for BepInEx, both plugins, and the standalone License Activator',
-  'Self-service HWID reset from your account, once every 24 hours'
+const supportEmail = 'support@skinpreviewstudio.com';
+
+const productFeatures = [
+  {
+    title: '3D Asset & Skin Inspector',
+    description: 'Preview character models, skins, and textures in real time before applying them to your project.'
+  },
+  {
+    title: 'Workspace HUD Customization',
+    description: 'Organize custom UI overlays, hotkeys, and layout presets tailored to your display.'
+  },
+  {
+    title: 'Performance Telemetry',
+    description: 'Monitor frame times, rendering metrics, and resource usage with lightweight desktop overlays.'
+  },
+  {
+    title: 'Cloud Preset Sync',
+    description: 'Save and load your favorite visual configurations across sessions with single-device license management.'
+  }
 ];
 
 function formatPrice(price) {
@@ -114,9 +128,9 @@ function loadSdk(url, globalName) {
 function Header() {
   return (
     <header className="site-header">
-      <Link className="brand" to="/" aria-label="HooligansBot home">
-        <span className="brand-mark">H</span>
-        <span>HooligansBot</span>
+      <Link className="brand" to="/" aria-label="SkinPreview Studio home">
+        <span className="brand-mark">S</span>
+        <span>SkinPreview Studio</span>
       </Link>
       <nav aria-label="Main navigation">
         <NavLink to="/#how-it-works">How it works</NavLink>
@@ -132,44 +146,18 @@ function Footer() {
   return (
     <footer className="site-footer">
       <Link className="brand footer-brand" to="/">
-        <span className="brand-mark">H</span>
-        <span>HooligansBot</span>
+        <span className="brand-mark">S</span>
+        <span>SkinPreview Studio</span>
       </Link>
-      <p>Independent third-party software. Use responsibly and at your own risk.</p>
+      <p>Real-time 3D asset and texture previewing for digital creators.</p>
       <nav className="footer-links" aria-label="Legal and help">
         <Link to="/terms">Terms &amp; Conditions</Link>
         <Link to="/privacy">Privacy Policy</Link>
         <Link to="/refund-policy">Refund Policy</Link>
         <Link to="/faq">FAQ</Link>
-        <a href="mailto:hooligansgamebot@gmail.com">hooligansgamebot@gmail.com</a>
+        <a href={`mailto:${supportEmail}`}>{supportEmail}</a>
       </nav>
     </footer>
-  );
-}
-
-function ProductNotice() {
-  return (
-    <aside className="notice" role="note">
-      <span className="notice-icon" aria-hidden="true">!</span>
-      <p>
-        <strong>Important:</strong> HooligansBot is third-party automation software.
-        Use it at your own risk and check the target game&apos;s rules before use.
-        It is not affiliated with or endorsed by the game&apos;s developer.
-      </p>
-    </aside>
-  );
-}
-
-function InstallerSafetyNote() {
-  return (
-    <aside className="installer-safety-note" aria-label="Windows SmartScreen and browser download note">
-      <h3>Windows SmartScreen / Browser Note</h3>
-      <p>Because HooligansBot is an independent Unity mod, your browser or Windows Defender may show an &quot;Unrecognized app&quot; prompt.</p>
-      <ol>
-        <li>If downloading the ZIP, extract <code>HooligansBot-Setup.exe</code> and open it. If downloading the EXE directly, click <strong>Keep</strong>, then <strong>Keep anyway</strong> in your browser.</li>
-        <li>When Windows SmartScreen appears, click <strong>More info</strong>, then <strong>Run anyway</strong> to launch setup.</li>
-      </ol>
-    </aside>
   );
 }
 
@@ -262,8 +250,8 @@ function LandingPage() {
     <>
       <main className="pricing-page">
         <section className="pricing-intro" id="passes">
-          <h1>One key unlocks the full bundle.</h1>
-          <p>Get HooligansBot and SkinPreview together, plus a one-click Windows installer. Pick the one-time pass that fits how long you&apos;re playing.</p>
+          <h1>Real-Time 3D Skin &amp; Asset Previewing</h1>
+          <p>Inspect textures, test outfit combinations, and customize your workspace layout with zero rendering lag.</p>
         </section>
 
         <section className="plan-grid" aria-label="License plans">
@@ -272,7 +260,7 @@ function LandingPage() {
             return (
               <article className={`plan-card ${highlighted ? 'plan-featured' : ''}`} key={plan.id}>
                 {highlighted && <span className="plan-ribbon">BEST VALUE</span>}
-                <h2>{plan.days}</h2>
+                <h2>{plan.title}</h2>
                 <p className="plan-description">{plan.detail}</p>
                 <div className="plan-price" aria-live="polite">
                   {pricePreviews[plan.id]
@@ -293,12 +281,11 @@ function LandingPage() {
                   Other payment options
                 </Link>
                 <div className="plan-divider" />
-                <h3 className="included-heading">What&apos;s included</h3>
+                <h3 className="included-heading">Included with every license</h3>
                 <ul className="plan-features">
-                  {bundleFeatures.map((feature) => (
-                    <li key={feature}><FeatureCheck />{feature}</li>
+                  {productFeatures.map((feature) => (
+                    <li key={feature.title}><FeatureCheck />{feature.title}</li>
                   ))}
-                  <li><FeatureCheck />One license key unlocks both products</li>
                 </ul>
               </article>
             );
@@ -311,29 +298,24 @@ function LandingPage() {
             ? <p className="price-note" role="alert">Localized prices could not be loaded: {pricePreviewError}</p>
             : <p className="price-note">One-time payment. Paddle displays the total in your local currency.</p>}
         {checkoutError && <p className="form-error" role="alert">{checkoutError}</p>}
-        <p className="payment-note">One license key unlocks HooligansBot and SkinPreview. Keys appear on screen after payment confirmation and are also emailed.</p>
-        <ProductNotice />
+        <p className="payment-note">Your SkinPreview Studio Pro License key appears after payment confirmation and is also emailed to you.</p>
       </main>
 
       <section className="section how-section" id="how-it-works">
         <div className="page-wrap">
           <div className="section-heading">
-            <div><div className="eyebrow">UP AND RUNNING</div><h2>Three steps. Then go.</h2></div>
+            <div><div className="eyebrow">CREATOR TOOLKIT</div><h2>Built for real-time workflows.</h2></div>
             <p>Pay securely using Paddle or, when configured, PayPal. Payment details stay with your chosen provider.</p>
           </div>
           <div className="steps-grid">
-            <article><span>01</span><h3>Choose a bundle pass</h3><p>One key covers HooligansBot focus modes (F2–F5), smart bus recovery, curb climbing, the global anti-stuck watchdog, and SkinPreview (F6).</p></article>
-            <article><span>02</span><h3>Download the installer</h3><p>HooligansBot-Setup.exe installs BepInEx, both plugins, and the standalone License Activator tool on Windows.</p></article>
-            <article><span>03</span><h3>Activate and play</h3><p>Use the emailed or on-screen key in License Activator. Manage your license and reset its HWID from your account once every 24 hours.</p></article>
+            {productFeatures.map((feature, index) => (
+              <article key={feature.title}>
+                <span>0{index + 1}</span>
+                <h3>{feature.title}</h3>
+                <p>{feature.description}</p>
+              </article>
+            ))}
           </div>
-          <div className="preinstall-download">
-            <p>Already have a key or want to pre-install? Download HooligansBot-Setup.exe here (requires an active license key to activate in-game).</p>
-            <div className="download-options">
-              <a className="button button-primary" href="/download/HooligansBot-Setup.zip">Download ZIP (Recommended - No Browser Block)</a>
-              <a className="button button-outline" href="/download/HooligansBot-Setup.exe">Download EXE directly</a>
-            </div>
-          </div>
-          <InstallerSafetyNote />
         </div>
       </section>
       <section className="closing-cta page-wrap">
@@ -495,7 +477,7 @@ function CheckoutPage() {
         ? 'Choose a provider below. Paddle opens its secure card checkout; PayPal uses its official payment buttons.'
         : 'Paddle opens its secure card checkout.'}</p>
       <div className="checkout-card">
-        <div><span className="eyebrow">{licenseRef ? 'RENEWAL PASS' : 'YOUR PASS'}</span><h2>{selected?.days || '30 days'}</h2></div>
+        <div><span className="eyebrow">{licenseRef ? 'RENEWAL LICENSE' : 'YOUR LICENSE'}</span><h2>{selected?.title || 'SkinPreview Studio Pro License'}</h2></div>
         <span className="checkout-placeholder">{displayPrice}</span>
         <p>{licenseRef ? 'The time will be added to your existing license after payment.' : 'Your new license key will be emailed after payment.'}</p>
         <div className="checkout-options">
@@ -640,16 +622,6 @@ function SuccessPage() {
     }
   }
 
-  async function downloadInstaller() {
-    try {
-      await navigator.clipboard.writeText(checkout.licenseKey);
-      setCopyMessage('License key auto-copied to clipboard for setup!');
-    } catch (copyError) {
-      console.error('Could not auto-copy the license key for setup:', copyError);
-      setCopyMessage('Key could not be copied automatically. Copy it above before setup.');
-    }
-  }
-
   return (
     <main className="narrow-page success-page">
       <span className="success-mark" aria-hidden="true">✓</span>
@@ -661,7 +633,7 @@ function SuccessPage() {
           : 'We are waiting for the payment provider to confirm your purchase. This page checks automatically.'}
       </p>
       {checkout && (
-        <section className="success-onboarding" aria-label="Installation steps">
+        <section className="success-onboarding" aria-label="License activation">
           <ol>
             <li>
               <span className="onboarding-number">01</span>
@@ -680,31 +652,15 @@ function SuccessPage() {
             <li>
               <span className="onboarding-number">02</span>
               <div className="onboarding-content">
-                <h2>Download the installer</h2>
-                <div className="download-options">
-                  <a
-                    className="button button-primary"
-                    href="/download/HooligansBot-Setup.zip"
-                    onClick={downloadInstaller}
-                  >
-                    Download ZIP (Recommended - No Browser Block)
-                  </a>
-                  <a
-                    className="button button-outline"
-                    href="/download/HooligansBot-Setup.exe"
-                    onClick={downloadInstaller}
-                  >
-                    Download EXE directly
-                  </a>
-                </div>
-                <InstallerSafetyNote />
+                <h2>Open SkinPreview Studio</h2>
+                <p>Enter your license key in SkinPreview Studio to activate your license.</p>
               </div>
             </li>
             <li>
               <span className="onboarding-number">03</span>
               <div className="onboarding-content">
-                <h2>Run the installer and launch Hooligans</h2>
-                <p>Paste your key with Ctrl+V when prompted, then launch Hooligans.</p>
+                <h2>Manage your license</h2>
+                <p>Review your license status or move it to a new device from your account. Device resets are limited to once every 24 hours.</p>
               </div>
             </li>
           </ol>
@@ -1175,10 +1131,6 @@ function AccountPage() {
     <main className="account-page page-wrap">
       <div className="eyebrow">CUSTOMER ACCOUNT</div>
       <h1>Your passes,<br /><span>all in one place.</span></h1>
-      <section className="account-download">
-        <p>Already have a key or want to pre-install? Download HooligansBot-Setup.exe here (requires an active license key to activate in-game).</p>
-        <a className="button button-outline" href="/download/HooligansBot-Setup.exe">Download HooligansBot-Setup.exe</a>
-      </section>
       {!accountEmail ? (
         <section className="account-panel">
           <h2>{codeSent ? 'Enter your sign-in code' : 'Sign in with email'}</h2>
@@ -1235,36 +1187,28 @@ function formatDate(value) {
 
 const faqs = [
   {
-    question: 'What does one license key unlock?',
-    answer: 'One key unlocks HooligansBot and SkinPreview. HooligansBot includes F2–F5 focus modes, smart bus recovery, curb climbing, and the global anti-stuck watchdog. SkinPreview adds an in-game skin and class preview UI on F6.'
+    question: 'What can I preview with SkinPreview Studio?',
+    answer: 'Inspect 3D character models, skins, and textures in real time before applying assets to your project.'
   },
   {
-    question: 'How do I install the bundle?',
-    answer: 'Download HooligansBot-Setup.exe on Windows. The one-click installer installs BepInEx, both plugins, and the standalone License Activator tool. Use your purchase key in License Activator to activate.'
+    question: 'Can I customize my workspace?',
+    answer: 'Yes. Arrange HUD overlays, hotkeys, and layout presets to suit your display and creative workflow.'
   },
   {
-    question: 'What happens if I reinstall or change PCs?',
-    answer: 'Reinstalling on the same PC does not require a license reset. If you move to another PC, sign in to your account and use “Move to a new PC” to clear the current hardware binding. This self-service reset is limited to once every 24 hours per license.'
+    question: 'What performance data can I monitor?',
+    answer: 'Lightweight desktop overlays display frame times, rendering metrics, and resource usage while you work.'
   },
   {
-    question: 'What happens when my pass expires?',
-    answer: 'The license expires at the date shown in your account and will no longer be accepted for activation or checks after that time. Passes do not renew automatically. You can buy another pass from your account.'
+    question: 'Can I sync visual presets?',
+    answer: 'Cloud Preset Sync saves and loads your visual configurations across sessions. A license is activated on one device at a time.'
   },
   {
-    question: 'What is the refund policy?',
-    answer: 'Consumers may exercise their right to cancel within 14 days of purchase, subject to applicable law. Where the law allows an exception for digital content supplied during that period, it applies only after the required prior express consent and acknowledgement. Paddle is the Merchant of Record for Paddle transactions and handles payment refunds under its terms. Contact us with your purchase email and receipt for help.'
+    question: 'How do I activate my single-device license?',
+    answer: 'Enter the license key sent after purchase in SkinPreview Studio. Your license is bound to one device; you can manage its hardware binding from your account.'
   },
   {
-    question: 'Where is my license key?',
-    answer: 'We send the key to the email address entered during Paddle or PayPal checkout. Check your spam or promotions folder. You can also sign in to this website using that email to see your masked key, status, and expiry.'
-  },
-  {
-    question: 'How do I contact support?',
-    answer: 'Email us for purchase, activation, or account help. Include your purchase email and transaction reference, but never send payment card details.'
-  },
-  {
-    question: 'Is HooligansBot endorsed by the game developer?',
-    answer: 'No. HooligansBot is independent third-party automation software and is not affiliated with or endorsed by the target game’s developer. You are responsible for reviewing and following that game’s rules.'
+    question: 'Can I move my license to another device?',
+    answer: 'Sign in to your account and clear the current hardware binding to activate on another device. A hardware reset is available once every 24 hours.'
   }
 ];
 
@@ -1279,14 +1223,11 @@ function FaqPage() {
             <summary>{item.question}<span aria-hidden="true">+</span></summary>
             <p>
               {item.answer}
-              {item.question === 'How do I contact support?' && (
-                <> <a href="mailto:hooligansgamebot@gmail.com">hooligansgamebot@gmail.com</a>.</>
-              )}
             </p>
           </details>
         ))}
       </div>
-      <p className="policy-note">This website sells third-party software licenses. Always review the target game&apos;s terms and use the software at your own risk.</p>
+      <p className="policy-note">SkinPreview Studio Pro licenses provide time-limited access to the desktop utility and its visual workflow features.</p>
     </main>
   );
 }
@@ -1296,33 +1237,33 @@ const legalPolicies = {
     eyebrow: 'LEGAL',
     title: 'Terms of Service',
     sections: [
-      ['The service', 'A purchase provides a time-limited license to use HooligansBot and SkinPreview, independent Unity plugin utility software. The selected duration is a one-time purchase and does not renew automatically. One license is intended for one PC; an account holder can clear its hardware binding once every 24 hours.'],
-      ['Delivery and activation', 'After the payment provider confirms a purchase, a license key is stored with the account and displayed on the checkout confirmation page when available. A copy is also sent to the email address used at checkout. The Windows installer is provided as a convenience and installs BepInEx, both plugins, and the License Activator.'],
-      ['Acceptable use', 'You are responsible for protecting your key, using the software lawfully, and checking the terms and rules of any game or third-party service you use it with. HooligansBot is independent software and is not affiliated with or endorsed by the game developer.'],
+      ['The service', 'A purchase provides a time-limited SkinPreview Studio Pro License for SkinPreview Studio, a standalone 3D asset and texture preview utility for digital creators. Each license is a one-time purchase and does not renew automatically. A license is intended for one device; an account holder can clear its hardware binding once every 24 hours.'],
+      ['Delivery and activation', 'After the payment provider confirms a purchase, a license key is stored with the account and displayed on the checkout confirmation page when available. A copy is also sent to the email address used at checkout. Enter the key in SkinPreview Studio to activate the license on one device.'],
+      ['Acceptable use', 'You are responsible for protecting your license key and using SkinPreview Studio and any third-party services lawfully. These terms do not limit consumer rights that cannot legally be excluded.'],
       ['Payments and availability', 'Payments are processed by Paddle or PayPal. Their checkout, privacy, and payment terms also apply to the parts of your transaction they handle. We may update or maintain the website and software; these terms do not limit consumer rights that cannot legally be excluded.'],
-      ['Questions', 'For purchase or account questions, contact HooligansBot at hooligansgamebot@gmail.com. Include your purchase email and Paddle or PayPal receipt.']
+      ['Questions', 'For purchase or account questions, contact SkinPreview Studio Pro Support at support@skinpreviewstudio.com. Include your purchase email and Paddle or PayPal receipt.']
     ]
   },
   '/privacy': {
     eyebrow: 'LEGAL',
     title: 'Privacy Policy',
     sections: [
-      ['Who is responsible', 'HooligansBot is responsible for handling the personal information described in this policy. For privacy questions or requests, email hooligansgamebot@gmail.com.'],
+      ['Who is responsible', 'SkinPreview Studio is responsible for handling the personal information described in this policy. For privacy questions or requests, email support@skinpreviewstudio.com.'],
       ['Information we handle', 'For license activation and support, we process the checkout email address and the hardware identifier (HWID) used to bind a license to a PC. We also retain the license key, purchase provider and transaction reference, license status and expiry, and account sign-in code hashes needed to deliver purchases and operate account features. The website may process limited request metadata for security. We do not receive or store full payment-card details.'],
       ['How information is used', 'We use this information to confirm purchases, deliver and validate licenses, provide account access, send sign-in and license emails, support the once-per-24-hour hardware reset, and protect the service.'],
       ['Service providers', 'Paddle or PayPal processes payment details as applicable; Paddle acts as Merchant of Record for Paddle transactions. Transactional email is delivered through our configured email provider. These providers handle information under their own terms and privacy policies.'],
       ['Storage and security', 'License, transaction-reference, and account records are retained as needed to operate the purchased service and provide support. We use access controls and security measures intended to protect these records, but no internet service can guarantee absolute security.'],
-      ['Your choices', 'You may use your account to review license status and expiry or request an eligible hardware reset. For privacy questions or requests, email hooligansgamebot@gmail.com.'],
+      ['Your choices', 'You may use your account to review license status and expiry or request an eligible hardware reset. For privacy questions or requests, email support@skinpreviewstudio.com.'],
     ]
   },
   '/refund-policy': {
     eyebrow: 'LEGAL',
     title: 'Refund & Cancellation Policy',
     sections: [
-      ['One-time purchases', 'Passes are one-time purchases and do not renew automatically. There is no recurring subscription to cancel.'],
+      ['One-time purchases', 'SkinPreview Studio Pro Licenses are one-time digital software purchases and do not renew automatically. There is no recurring subscription to cancel.'],
       ['14-day right to cancel', 'If you are a consumer, you may cancel your purchase within 14 days from the day the contract is concluded, without giving a reason, subject to applicable law. To exercise this right, send us a clear statement before the cancellation period expires.'],
       ['Digital content', 'If you expressly request that digital content be supplied during the 14-day cancellation period, your cancellation right may end once supply begins only where applicable law permits and after you have given the required express consent and acknowledged that consequence. No general activation rule removes statutory cancellation rights.'],
-      ['How to request a refund', 'Email HooligansBot at hooligansgamebot@gmail.com with your purchase email and transaction reference. Paddle is the Merchant of Record for Paddle purchases and handles the payment and refund process under its applicable terms. For PayPal purchases, contact us with your receipt and we will assist with the payment provider process.'],
+      ['How to request a refund', 'Email SkinPreview Studio Pro Support at support@skinpreviewstudio.com with your purchase email and transaction reference. Paddle is the Merchant of Record for Paddle purchases and handles the payment and refund process under its applicable terms. For PayPal purchases, contact us with your receipt and we will assist with the payment provider process.'],
       ['Consumer rights', 'Nothing in this policy limits mandatory consumer rights. Where Paddle is Merchant of Record, Paddle’s applicable consumer terms and refund process also apply.']
     ]
   }

@@ -42,7 +42,7 @@ async function paymentFixture(context, {
   paypalEnabled = true,
   paddleTestPriceId
 } = {}) {
-  const directory = mkdtempSync(join(tmpdir(), 'hooligans-payments-'));
+  const directory = mkdtempSync(join(tmpdir(), 'skinpreview-payments-'));
   const filename = join(directory, 'licenses.db');
   const pythonDb = new Database(filename);
   pythonDb.exec(`
@@ -308,6 +308,12 @@ test('Paddle checkout returns the exact configured one-time price ID for each ti
     '9m': 'pri_01m561hns8f0e0753pap8mh55q',
     '12m': 'pri_01m561j9anw2bvdhc71vdfpp94'
   };
+  const expectedDescriptions = {
+    '1m': 'SkinPreview Studio Pro — 1 Month',
+    '6m': 'SkinPreview Studio Pro — 6 Months',
+    '9m': 'SkinPreview Studio Pro — 9 Months',
+    '12m': 'SkinPreview Studio Pro — 1 Year'
+  };
 
   for (const [tier, priceId] of Object.entries(expected)) {
     const response = await fixture.request('/api/checkout/paddle', {
@@ -316,7 +322,14 @@ test('Paddle checkout returns the exact configured one-time price ID for each ti
       body: JSON.stringify({ tier })
     });
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { priceId, customData: { tier } });
+    assert.deepEqual(await response.json(), {
+      priceId,
+      customData: {
+        tier,
+        product_name: 'SkinPreview Studio Pro License',
+        product_description: expectedDescriptions[tier]
+      }
+    });
   }
 });
 
@@ -338,6 +351,8 @@ test('authenticated Paddle checkout pre-fills and signs the server-verified acco
   assert.equal(checkout.customerEmail, 'owner@example.com');
   assert.deepEqual(checkout.customData, {
     tier: '6m',
+    product_name: 'SkinPreview Studio Pro License',
+    product_description: 'SkinPreview Studio Pro — 6 Months',
     account_email: 'owner@example.com',
     account_proof: proof
   });
@@ -618,6 +633,7 @@ test('PayPal creates and captures a fixed-price Orders v2 payment once', async (
   assert.equal(payload.intent, 'CAPTURE');
   assert.equal(payload.purchaseUnits[0].amount.currencyCode, 'EUR');
   assert.equal(payload.purchaseUnits[0].amount.value, '350.00');
+  assert.equal(payload.purchaseUnits[0].description, 'SkinPreview Studio Pro License — 270 days');
   paypalOrder.current.purchaseUnits[0].customId = payload.purchaseUnits[0].customId;
   paypalOrder.current.purchaseUnits[0].payments.captures.push({
     id: 'CAPTURE-123',

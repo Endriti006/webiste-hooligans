@@ -35,7 +35,7 @@ function createPythonLicenseDatabase(filename) {
 }
 
 test('database migration adds payment metadata once without replacing the shared licenses table', (context) => {
-  const directory = mkdtempSync(join(tmpdir(), 'hooligans-website-'));
+  const directory = mkdtempSync(join(tmpdir(), 'skinpreview-website-'));
   const filename = join(directory, 'licenses.db');
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   createPythonLicenseDatabase(filename);
@@ -90,7 +90,7 @@ test('database migration adds payment metadata once without replacing the shared
 });
 
 test('database refuses a SQLite file without the existing Python licenses schema', (context) => {
-  const directory = mkdtempSync(join(tmpdir(), 'hooligans-website-invalid-'));
+  const directory = mkdtempSync(join(tmpdir(), 'skinpreview-website-invalid-'));
   const filename = join(directory, 'licenses.db');
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   const db = new Database(filename);

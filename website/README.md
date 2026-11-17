@@ -1,10 +1,10 @@
-# HooligansBot license server
+# SkinPreview Studio license server
 
 ## What this is
 A tiny FastAPI server with a SQLite database. It activates and re-checks license keys,
 and signs its responses with the same RSA private key `installer\generate-keys.ps1`
-generated (keys\private.xml on your dev machine). The plugin (LicenseCheck.cs) verifies
-those signatures with the PUBLIC key already embedded in it - it never talks to the
+generated (keys\private.xml on your dev machine). The desktop application verifies
+those signatures with its embedded PUBLIC key - it never talks to the
 database directly, only to this server.
 
 ## Deployment
@@ -32,7 +32,7 @@ real customers must use HTTPS.
 python admin.py create-key --days 30 --note "order #123, John on Discord"
 ```
 prints a key like `AB12C-DE34F-GH56I-JK78L`. Send that to the customer. It locks itself to
-their PC the first time the game launches with it.
+their PC the first time the application activates with it.
 
 License durations: `--days 30`, `--days 180`, `--days 270`, or `--days 365`.
 These correspond to the one-month, six-month, nine-month, and one-year passes.

@@ -19,7 +19,7 @@ async function adminFixture(context, {
   transactionError,
   transactionErrors = []
 } = {}) {
-  const directory = mkdtempSync(join(tmpdir(), 'hooligans-admin-'));
+  const directory = mkdtempSync(join(tmpdir(), 'skinpreview-admin-'));
   const filename = join(directory, 'licenses.db');
   const initialDb = new Database(filename);
   initialDb.exec(`

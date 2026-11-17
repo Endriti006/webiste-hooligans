@@ -1,10 +1,10 @@
 import { randomInt, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
 export const TIERS = Object.freeze({
-  '1m': Object.freeze({ days: 30, paddlePriceEnv: 'PADDLE_PRICE_1M', paypalPriceEnv: 'PAYPAL_PRICE_1M' }),
-  '6m': Object.freeze({ days: 180, paddlePriceEnv: 'PADDLE_PRICE_6M', paypalPriceEnv: 'PAYPAL_PRICE_6M' }),
-  '9m': Object.freeze({ days: 270, paddlePriceEnv: 'PADDLE_PRICE_9M', paypalPriceEnv: 'PAYPAL_PRICE_9M' }),
-  '12m': Object.freeze({ days: 365, paddlePriceEnv: 'PADDLE_PRICE_12M', paypalPriceEnv: 'PAYPAL_PRICE_12M' })
+  '1m': Object.freeze({ days: 30, title: 'SkinPreview Studio Pro — 1 Month', paddlePriceEnv: 'PADDLE_PRICE_1M', paypalPriceEnv: 'PAYPAL_PRICE_1M' }),
+  '6m': Object.freeze({ days: 180, title: 'SkinPreview Studio Pro — 6 Months', paddlePriceEnv: 'PADDLE_PRICE_6M', paypalPriceEnv: 'PAYPAL_PRICE_6M' }),
+  '9m': Object.freeze({ days: 270, title: 'SkinPreview Studio Pro — 9 Months', paddlePriceEnv: 'PADDLE_PRICE_9M', paypalPriceEnv: 'PAYPAL_PRICE_9M' }),
+  '12m': Object.freeze({ days: 365, title: 'SkinPreview Studio Pro — 1 Year', paddlePriceEnv: 'PADDLE_PRICE_12M', paypalPriceEnv: 'PAYPAL_PRICE_12M' })
 });
 
 const KEY_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';

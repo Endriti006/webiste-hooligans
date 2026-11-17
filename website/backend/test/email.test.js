@@ -1,12 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createEmailSender } from '../src/email.js';
+import { createEmailSender, licenseEmail, loginCodeEmail } from '../src/email.js';
+
+test('license and account emails use SkinPreview Studio Pro branding', () => {
+  const license = licenseEmail('ABCDE-FGHIJ-KLMNO-PQRST', false);
+  assert.equal(license.subject, 'Your SkinPreview Studio Pro License key');
+  assert.match(license.text, /SkinPreview Studio Pro License key/);
+  assert.match(license.html, /SkinPreview Studio desktop application/);
+
+  const signIn = loginCodeEmail('123456');
+  assert.equal(signIn.subject, 'Your SkinPreview Studio Pro sign-in code');
+  assert.match(signIn.html, /123456/);
+});
 
 test('email sender prioritizes the Gmail HTTPS webhook over SMTP and Resend', async () => {
   let requestUrl;
   let requestOptions;
   const sendEmail = createEmailSender('resend-key', 'ignored@example.com', {
-    gmailWebhookUrl: ' https://script.example.com/macros/s/abc/exec ',
+    gmailWebhookUrl: ' https://mailer.example.com/hooks/abc/exec ',
     smtpUser: 'sender@gmail.com',
     smtpPass: 'app-password',
     fetchImplementation: async (url, options) => {
@@ -26,7 +37,7 @@ test('email sender prioritizes the Gmail HTTPS webhook over SMTP and Resend', as
     text: 'License'
   });
 
-  assert.equal(requestUrl, 'https://script.example.com/macros/s/abc/exec');
+  assert.equal(requestUrl, 'https://mailer.example.com/hooks/abc/exec');
   assert.deepEqual(requestOptions, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -43,7 +54,7 @@ test('email sender prioritizes the Gmail HTTPS webhook over SMTP and Resend', as
 
 test('email sender reports failed Gmail webhook requests', async () => {
   const sendEmail = createEmailSender(undefined, undefined, {
-    gmailWebhookUrl: 'https://script.example.com/macros/s/abc/exec',
+    gmailWebhookUrl: 'https://mailer.example.com/hooks/abc/exec',
     fetchImplementation: async () => ({
       ok: false,
       status: 503,
@@ -67,7 +78,7 @@ test('email sender uses configured Gmail SMTP for arbitrary customer recipients'
   let sentMessage;
   const sendEmail = createEmailSender(
     'unused-resend-key',
-    'HooligansBot <support@example.com>',
+    'SkinPreview Studio Pro <support@example.com>',
     {
       smtpUser: 'sender@gmail.com',
       smtpPass: 'smtp app-pass word',
@@ -100,7 +111,7 @@ test('email sender uses configured Gmail SMTP for arbitrary customer recipients'
     auth: { user: 'sender@gmail.com', pass: 'smtpapp-password' }
   });
   assert.equal(sentMessage.to, 'customer@hotmail.com');
-  assert.equal(sentMessage.from, 'HooligansBot <sender@gmail.com>');
+  assert.equal(sentMessage.from, 'SkinPreview Studio Pro <sender@gmail.com>');
   assert.equal(result.messageId, 'smtp-message-id');
 });
 
