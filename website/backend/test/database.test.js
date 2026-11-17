@@ -30,6 +30,19 @@ function createPythonLicenseDatabase(filename) {
     );
     INSERT INTO processed_events (event_id, checkout_session_id, license_key, email)
     VALUES ('legacy-event', 'legacy-session', 'ABCDE-FGHIJ-KLMNO-PQRST', 'owner@example.com');
+    CREATE TABLE processed_payments (
+      payment_provider TEXT NOT NULL CHECK (payment_provider IN ('paddle', 'paypal')),
+      provider_event_id TEXT NOT NULL,
+      license_key TEXT NOT NULL,
+      email TEXT NOT NULL,
+      is_renewal INTEGER NOT NULL DEFAULT 0,
+      email_sent INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (payment_provider, provider_event_id)
+    );
+    INSERT INTO processed_payments (
+      payment_provider, provider_event_id, license_key, email, created_at
+    ) VALUES ('paddle', 'legacy-payment', 'ABCDE-FGHIJ-KLMNO-PQRST', 'owner@example.com', '2026-01-01T00:00:00.000Z');
   `);
   db.close();
 }
@@ -82,6 +95,20 @@ test('database migration adds payment metadata once without replacing the shared
     }
   );
   assert.equal(secondOpen.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'processed_payments'").get().name, 'processed_payments');
+  assert.deepEqual(
+    secondOpen.prepare('SELECT payment_provider, provider_event_id FROM processed_payments').get(),
+    { payment_provider: 'paddle', provider_event_id: 'legacy-payment' }
+  );
+  secondOpen.prepare(`
+    INSERT INTO processed_payments (
+      payment_provider, provider_event_id, license_key, email, created_at
+    ) VALUES ('agentaos', 'new-payment', 'ABCDE-FGHIJ-KLMNO-PQRST', 'owner@example.com', '2026-01-02T00:00:00.000Z')
+  `).run();
+  assert.equal(
+    secondOpen.prepare('SELECT payment_provider FROM processed_payments WHERE provider_event_id = ?')
+      .get('new-payment').payment_provider,
+    'agentaos'
+  );
   assert.equal(
     secondOpen.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'licenses'").get().name,
     'licenses'

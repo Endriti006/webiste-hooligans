@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { closePaddleCheckout, getPaddlePricePreviews, openPaddleCheckout, openPaddleTransaction } from './paddle.js';
+import { closePaddleCheckout, openPaddleCheckout, openPaddleTransaction } from './paddle.js';
 import { normalizePaddlePaymentConfig } from './payment-config.js';
 
 const plans = [
-  { id: '1m', days: '1 Month', title: 'SkinPreview Studio Pro — 1 Month', price: '€50', detail: 'One month of access' },
-  { id: '6m', days: '6 Months', title: 'SkinPreview Studio Pro — 6 Months', price: '€250', detail: 'Six months of access' },
-  { id: '9m', days: '9 Months', title: 'SkinPreview Studio Pro — 9 Months', price: '€350', detail: 'Nine months of access' },
-  { id: '12m', days: '1 Year', title: 'SkinPreview Studio Pro — 1 Year', price: '€450', detail: 'Best for long-term use' }
+  { id: '1m', days: '1 Month', title: 'SkinPreview Studio Pro — 1 Month', price: '€59', detail: 'One month of access' },
+  { id: '6m', days: '6 Months', title: 'SkinPreview Studio Pro — 6 Months', price: '€295', detail: 'Six months of access' },
+  { id: '9m', days: '9 Months', title: 'SkinPreview Studio Pro — 9 Months', price: '€413', detail: 'Nine months of access' },
+  { id: '12m', days: '1 Year', title: 'SkinPreview Studio Pro — 1 Year', price: '€531', detail: 'Best for long-term use' }
 ];
 
 const supportEmail = 'support@skinpreviewstudio.com';
@@ -162,15 +162,9 @@ function Footer() {
 }
 
 function LandingPage() {
-  const navigate = useNavigate();
   const [paymentConfig, setPaymentConfig] = useState(null);
-  const [pricePreviews, setPricePreviews] = useState({});
   const [configError, setConfigError] = useState('');
-  const [pricePreviewError, setPricePreviewError] = useState('');
   const [checkoutError, setCheckoutError] = useState('');
-  const [busyTier, setBusyTier] = useState('');
-  const [checkoutMessage, setCheckoutMessage] = useState('');
-  const checkoutListenerRef = useRef(null);
 
   useEffect(() => {
     let active = true;
@@ -180,69 +174,19 @@ function LandingPage() {
     return () => { active = false; };
   }, []);
 
-  useEffect(() => {
-    if (!paymentConfig) return undefined;
-    if (!paymentConfig.paddleEnabled) {
-      setPricePreviews(Object.fromEntries(plans.map((plan) => [plan.id, plan.price])));
-      return undefined;
-    }
-    let active = true;
-    setPricePreviews({});
-    setPricePreviewError('');
-    getPaddlePricePreviews(normalizePaddlePaymentConfig(paymentConfig))
-      .then((previews) => { if (active) setPricePreviews(previews); })
-      .catch((error) => { if (active) setPricePreviewError(error.message); });
-    return () => { active = false; };
-  }, [paymentConfig]);
-
-  useEffect(() => () => checkoutListenerRef.current?.(), []);
-
   async function buyPlan(tier) {
-    if (!paymentConfig?.paddleEnabled) {
-      if (paymentConfig?.paypalEnabled) {
-        navigate(`/checkout?tier=${tier}`);
-      } else {
-        setCheckoutError('Checkout is not available right now. Please check back soon.');
-      }
+    if (!paymentConfig?.agentaosCheckoutUrl) {
+      setCheckoutError('AgentaOS checkout is not configured. Please check back soon.');
       return;
     }
-    setBusyTier(tier);
-    setCheckoutMessage('');
     setCheckoutError('');
     try {
-      const checkout = await api('/api/checkout/paddle', {
-        method: 'POST',
-        body: JSON.stringify({ tier })
-      });
-      checkoutListenerRef.current = await openPaddleCheckout(
-        {
-          token: paymentConfig.paddleClientToken,
-          environment: paymentConfig.paddleEnvironment
-        },
-        checkout,
-        (event) => {
-        if (event.name === 'checkout.completed') {
-          const transactionId = event.data?.transaction_id
-            || event.data?.transactionId;
-          finishPaddleCheckout(transactionId, navigate);
-          } else if (event.name === 'checkout.closed') {
-            setCheckoutMessage('Checkout closed. No payment was made.');
-          } else if (
-            event.name === 'checkout.error' ||
-            event.name === 'checkout.payment.error' ||
-            event.name === 'checkout.payment.failed'
-          ) {
-            console.error('Paddle checkout error:', event.name, event.code);
-            setCheckoutError('Paddle checkout encountered an error. Please try again.');
-          } else if (event.type === 'checkout.warning') {
-            console.warn('Paddle checkout warning:', event.detail);
-          }
-        }
-      );
-    } catch (checkoutError) {
-      setCheckoutError(checkoutError.message);
-    } finally {
-      setBusyTier('');
+      const checkoutUrl = new URL(paymentConfig.agentaosCheckoutUrl);
+      checkoutUrl.searchParams.set('tier', tier);
+      window.location.assign(checkoutUrl.href);
+    } catch (error) {
+      console.error('Could not open AgentaOS checkout:', error);
+      setCheckoutError('AgentaOS checkout could not be opened. Please try again.');
     }
   }
 
@@ -263,19 +207,14 @@ function LandingPage() {
                 <h2>{plan.title}</h2>
                 <p className="plan-description">{plan.detail}</p>
                 <div className="plan-price" aria-live="polite">
-                  {pricePreviews[plan.id]
-                    || (paymentConfig?.paddleEnabled
-                      ? (pricePreviewError ? 'Price unavailable' : 'Loading price…')
-                      : plan.price)}
-                  {!paymentConfig?.paddleEnabled && <span> one-time</span>}
-                  {paymentConfig?.paddleEnabled && pricePreviews[plan.id] && <span> one-time</span>}
+                  {plan.price}<span> one-time</span>
                 </div>
                 <button
                   className={highlighted ? 'button button-primary button-full' : 'button button-outline button-full'}
                   onClick={() => buyPlan(plan.id)}
-                  disabled={!paymentConfig || (!paymentConfig.paddleEnabled && !paymentConfig.paypalEnabled) || Boolean(busyTier)}
+                  disabled={!paymentConfig?.agentaosCheckoutUrl}
                 >
-                  {busyTier === plan.id ? 'Opening checkout…' : 'Get started'}
+                  Get started
                 </button>
                 <Link className="text-link plan-alternate-checkout" to={`/checkout?tier=${plan.id}`}>
                   Other payment options
@@ -291,12 +230,11 @@ function LandingPage() {
             );
           })}
         </section>
-        {checkoutMessage && <p className="form-hint" role="status">{checkoutMessage}</p>}
         {configError
           ? <p className="price-note" role="alert">Payment options could not be loaded: {configError}</p>
-          : pricePreviewError
-            ? <p className="price-note" role="alert">Localized prices could not be loaded: {pricePreviewError}</p>
-            : <p className="price-note">One-time payment. Paddle displays the total in your local currency.</p>}
+          : !paymentConfig?.agentaosCheckoutUrl
+            ? <p className="price-note" role="alert">AgentaOS checkout is not configured.</p>
+            : <p className="price-note">Secure checkout. Total is displayed in your local currency.</p>}
         {checkoutError && <p className="form-error" role="alert">{checkoutError}</p>}
         <p className="payment-note">Your SkinPreview Studio Pro License key appears after payment confirmation and is also emailed to you.</p>
       </main>
@@ -305,7 +243,7 @@ function LandingPage() {
         <div className="page-wrap">
           <div className="section-heading">
             <div><div className="eyebrow">CREATOR TOOLKIT</div><h2>Built for real-time workflows.</h2></div>
-            <p>Pay securely using Paddle or, when configured, PayPal. Payment details stay with your chosen provider.</p>
+            <p>Complete your purchase using AgentaOS secure checkout. Payment details stay with your chosen provider.</p>
           </div>
           <div className="steps-grid">
             {productFeatures.map((feature, index) => (
@@ -518,10 +456,13 @@ function SuccessPage() {
   const validTransactionId = transactionId && /^[A-Za-z0-9_-]{1,128}$/.test(transactionId)
     ? transactionId
     : null;
-  const provider = searchParams.get('provider') === 'paypal' ? 'paypal' : 'paddle';
+  const requestedProvider = searchParams.get('provider');
+  const provider = ['paypal', 'agentaos'].includes(requestedProvider)
+    ? requestedProvider
+    : 'paddle';
   const providerTransactionIdValid = provider === 'paddle'
     ? Boolean(validTransactionId && /^txn_[a-z0-9]{20,35}$/i.test(validTransactionId))
-    : Boolean(validTransactionId && /^[A-Za-z0-9-]{5,64}$/.test(validTransactionId));
+    : Boolean(validTransactionId && /^[A-Za-z0-9_-]{1,128}$/.test(validTransactionId));
 
   useEffect(() => {
     if (!providerTransactionIdValid) return undefined;

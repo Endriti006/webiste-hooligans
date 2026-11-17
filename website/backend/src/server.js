@@ -40,6 +40,8 @@ const paddleApiKey = process.env.PADDLE_API_KEY?.trim() || '';
 const paddleWebhookSecret = process.env.PADDLE_WEBHOOK_SECRET?.trim() || '';
 const paddleClientToken = process.env.PADDLE_CLIENT_TOKEN?.trim() || '';
 const paddleEnvironment = process.env.PADDLE_ENV?.trim().toLowerCase() || '';
+const agentaosWebhookSecret = process.env.AGENTAOS_WEBHOOK_SECRET?.trim() || '';
+const agentaosCheckoutUrl = process.env.AGENTAOS_CHECKOUT_URL?.trim() || '';
 const jwtSecret = requiredEnvironment('JWT_SECRET');
 const databasePath = requiredEnvironment('LICENSE_DB_PATH');
 const appUrl = (process.env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
@@ -54,6 +56,17 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 }
 if (!Number.isInteger(trustProxy) || trustProxy < 0) {
   throw new Error('TRUST_PROXY must be a non-negative integer');
+}
+if (agentaosCheckoutUrl) {
+  let checkoutUrl;
+  try {
+    checkoutUrl = new URL(agentaosCheckoutUrl);
+  } catch {
+    throw new Error('AGENTAOS_CHECKOUT_URL must be an absolute HTTP or HTTPS URL');
+  }
+  if (!['http:', 'https:'].includes(checkoutUrl.protocol)) {
+    throw new Error('AGENTAOS_CHECKOUT_URL must be an absolute HTTP or HTTPS URL');
+  }
 }
 let paddle = null;
 let paddleEnabled = false;
@@ -114,6 +127,8 @@ const paymentHandlers = createPaymentHandlers({
   paddleClientToken,
   paddleEnvironment,
   paddlePriceTiers,
+  agentaosWebhookSecret,
+  agentaosCheckoutUrl,
   paddleTestPriceId: process.env.PADDLE_TEST_PRICE_ID,
   paddleEnabled,
   paypalEnabled: paypalConfiguration.enabled,
@@ -308,6 +323,13 @@ function proxyLicenseRequest(request, response) {
   });
   request.pipe(upstream);
 }
+
+app.post(
+  '/api/webhooks/agentaos',
+  rateLimitByIp('agentaos-webhook', 120, 60 * 1000),
+  express.raw({ type: 'application/json', limit: '256kb' }),
+  asyncHandler(paymentHandlers.agentaosWebhook)
+);
 
 app.post(
   ['/api/paddle-webhook', '/api/webhooks/paddle'],

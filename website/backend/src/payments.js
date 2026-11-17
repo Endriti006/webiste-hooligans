@@ -72,6 +72,169 @@ function verifyPaddleWebhookSignature(rawBody, signature, secret, now = Date.now
   return hashes.some((hash) => timingSafeEqual(expected, Buffer.from(hash, 'hex')));
 }
 
+function signatureMatches(expected, candidate, encoding) {
+  if (typeof candidate !== 'string') {
+    return false;
+  }
+  if (encoding === 'hex' && !/^[a-f0-9]{64}$/i.test(candidate)) {
+    return false;
+  }
+  if (encoding === 'base64' &&
+      (!/^[A-Za-z0-9+/]+={0,2}$/.test(candidate) ||
+       Buffer.from(candidate, 'base64').toString('base64').replace(/=+$/, '') !==
+         candidate.replace(/=+$/, ''))) {
+    return false;
+  }
+  let supplied;
+  try {
+    supplied = Buffer.from(candidate, encoding);
+  } catch {
+    return false;
+  }
+  return supplied.length === expected.length && timingSafeEqual(expected, supplied);
+}
+
+function verifyAgentaOSWebhookSignature(rawBody, headers, secret, now = Date.now()) {
+  if (typeof rawBody !== 'string' || !rawBody || !secret) {
+    return false;
+  }
+
+  const svixSignature = headers['svix-signature'];
+  if (typeof svixSignature === 'string') {
+    const messageId = headers['svix-id'];
+    const timestamp = headers['svix-timestamp'];
+    const timestampSeconds = Number(timestamp);
+    if (typeof messageId !== 'string' ||
+        !messageId ||
+        !Number.isSafeInteger(timestampSeconds) ||
+        Math.abs(Math.floor(now / 1000) - timestampSeconds) > 5 * 60) {
+      return false;
+    }
+
+    const signingSecret = secret.startsWith('whsec_')
+      ? Buffer.from(secret.slice(6), 'base64')
+      : Buffer.from(secret);
+    if (!signingSecret.length) {
+      return false;
+    }
+    const expected = createHmac('sha256', signingSecret)
+      .update(`${messageId}.${timestamp}.${rawBody}`)
+      .digest();
+    return svixSignature
+      .split(/\s+/)
+      .map((part) => part.split(','))
+      .filter(([version, value]) => version === 'v1' && value)
+      .some(([, value]) => signatureMatches(expected, value, 'base64'));
+  }
+
+  const signature = headers['x-agentaos-signature'] || headers['webhook-signature'];
+  if (typeof signature !== 'string') {
+    return false;
+  }
+  const expected = createHmac('sha256', secret).update(rawBody).digest();
+  return signature
+    .split(/[,\s]+/)
+    .map((part) => part.replace(/^sha256=/i, '').replace(/^v1=/i, ''))
+    .some((candidate) =>
+      signatureMatches(expected, candidate, 'hex') ||
+      signatureMatches(expected, candidate, 'base64')
+    );
+}
+
+function tierFromLabel(value) {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const label = value.trim().toLowerCase().replace(/[_-]+/g, ' ');
+  if (/\b(1m|1 month|monthly)\b/.test(label)) return '1m';
+  if (/\b(6m|6 months)\b/.test(label)) return '6m';
+  if (/\b(9m|9 months)\b/.test(label)) return '9m';
+  if (/\b(12m|12 months|1 year|yearly|annual)\b/.test(label)) return '12m';
+  return null;
+}
+
+function agentaOSTier(payment) {
+  const metadata = payment.metadata || payment.custom_data || {};
+  const lineItem = payment.line_items?.[0] || payment.items?.[0] || {};
+  const explicitTier = [
+    metadata.tier,
+    metadata.plan,
+    payment.tier,
+    typeof payment.plan === 'string' ? payment.plan : payment.plan?.name,
+    payment.product?.name,
+    lineItem.name,
+    lineItem.description,
+    lineItem.plan?.name,
+    lineItem.price?.nickname
+  ].map(tierFromLabel).find(Boolean);
+  if (explicitTier) {
+    return explicitTier;
+  }
+
+  const money = [
+    payment.amount,
+    payment.total,
+    payment.amount_total,
+    payment.total_amount,
+    payment.price,
+    lineItem.amount,
+    lineItem.price?.unit_amount
+  ].find((value) => value !== undefined && value !== null);
+  const amountValue = typeof money === 'object'
+    ? money.value ?? money.amount ?? money.total
+    : money;
+  const currencyValue = (
+    payment.currency ||
+    payment.currency_code ||
+    (typeof money === 'object' && (money.currency || money.currency_code)) ||
+    lineItem.currency
+  );
+  const currency = typeof currencyValue === 'string'
+    ? currencyValue.trim().toUpperCase()
+    : '';
+  if (currency !== 'EUR') {
+    return null;
+  }
+
+  const amount = typeof amountValue === 'number'
+    ? amountValue
+    : typeof amountValue === 'string' && /^\d+(?:\.\d{1,2})?$/.test(amountValue)
+      ? Number(amountValue)
+      : NaN;
+  const euroAmounts = new Map([
+    [59, '1m'],
+    [295, '6m'],
+    [413, '9m'],
+    [531, '12m'],
+    [5900, '1m'],
+    [29500, '6m'],
+    [41300, '9m'],
+    [53100, '12m']
+  ]);
+  return euroAmounts.get(amount) || null;
+}
+
+function agentaOSPayment(event) {
+  const data = event.data || event;
+  return data.object || data.payment || data.checkout || data;
+}
+
+function agentaOSCustomerEmail(payment) {
+  const metadata = payment.metadata || payment.custom_data || {};
+  const candidates = [
+    payment.customer_email,
+    payment.customerEmail,
+    payment.email,
+    payment.customer?.email,
+    payment.customer_details?.email,
+    payment.billing_details?.email,
+    payment.buyer?.email,
+    payment.contact?.email,
+    metadata.email
+  ];
+  return candidates.map(normalizeEmail).find(Boolean) || null;
+}
+
 function paddleAccountProof(email, tier, secret) {
   return customIdProof(`paddle-account:${email}:${tier}`, secret);
 }
@@ -326,6 +489,8 @@ export function createPaymentHandlers({
   paddlePriceTiers,
   paddleTestPriceId = process.env.PADDLE_TEST_PRICE_ID,
   paddleEnabled = Boolean(paddle && paddleWebhookSecret && paddleClientToken),
+  agentaosWebhookSecret,
+  agentaosCheckoutUrl,
   paypalOrders,
   paypalClientId,
   paypalEnabled = Boolean(paypalOrders && paypalClientId),
@@ -353,6 +518,7 @@ export function createPaymentHandlers({
         : undefined;
 
       response.json({
+        agentaosCheckoutUrl: agentaosCheckoutUrl || null,
         paddleEnabled: isPaddleEnabled,
         paddleClientToken: isPaddleEnabled ? paddleClientToken : null,
         paddleEnvironment: isPaddleEnabled ? paddleEnvironment : null,
@@ -368,10 +534,12 @@ export function createPaymentHandlers({
 
     async getCheckoutStatus(request, response) {
       const transactionId = request.query?.transactionId;
-      const provider = request.query?.provider === 'paypal' ? 'paypal' : 'paddle';
+      const provider = ['paypal', 'agentaos'].includes(request.query?.provider)
+        ? request.query.provider
+        : 'paddle';
       const validTransactionId = provider === 'paddle'
         ? typeof transactionId === 'string' && /^txn_[a-z0-9]{20,35}$/i.test(transactionId)
-        : typeof transactionId === 'string' && /^[A-Za-z0-9-]{5,64}$/.test(transactionId);
+        : typeof transactionId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(transactionId);
       if (!validTransactionId) {
         throw new PaymentError(400, 'Enter a valid payment transaction ID.');
       }
@@ -428,6 +596,68 @@ export function createPaymentHandlers({
           ? {}
           : { message: 'Sign in to your account to view your license key.' })
       });
+    },
+
+    async agentaosWebhook(request, response) {
+      if (!agentaosWebhookSecret) {
+        throw new PaymentError(503, 'AgentaOS webhooks are not configured.');
+      }
+      const rawBody = request.body?.toString('utf8');
+      if (!verifyAgentaOSWebhookSignature(
+        rawBody,
+        request.headers || {},
+        agentaosWebhookSecret
+      )) {
+        console.warn('Rejected AgentaOS webhook with an invalid signature or timestamp.');
+        throw new PaymentError(401, 'Invalid AgentaOS webhook signature.');
+      }
+
+      let event;
+      try {
+        event = JSON.parse(rawBody);
+      } catch {
+        throw new PaymentError(400, 'Invalid AgentaOS webhook payload.');
+      }
+      if (!event || typeof event !== 'object' || Array.isArray(event)) {
+        throw new PaymentError(400, 'Invalid AgentaOS webhook payload.');
+      }
+
+      const eventType = String(
+        event.type || event.event_type || event.event || event.name || ''
+      ).toLowerCase();
+      if (!['payment.succeeded', 'checkout.completed'].includes(eventType)) {
+        response.json({ received: true });
+        return;
+      }
+
+      const payment = agentaOSPayment(event);
+      if (!payment || typeof payment !== 'object' || Array.isArray(payment)) {
+        throw new PaymentError(400, 'AgentaOS payment is missing a valid ID, plan, or customer email.');
+      }
+      const providerEventId = payment.payment_id ||
+        payment.transaction_id ||
+        payment.checkout_id ||
+        payment.id ||
+        event.id ||
+        event.event_id;
+      const tier = agentaOSTier(payment);
+      const email = agentaOSCustomerEmail(payment);
+      if (typeof providerEventId !== 'string' ||
+          !providerEventId ||
+          providerEventId.length > 128 ||
+          !tier ||
+          !email) {
+        throw new PaymentError(400, 'AgentaOS payment is missing a valid ID, plan, or customer email.');
+      }
+
+      await issuePaidLicense({
+        provider: 'agentaos',
+        providerEventId,
+        tier,
+        email,
+        note: 'Purchased via AgentaOS'
+      });
+      response.json({ received: true });
     },
 
     async paddleWebhook(request, response) {

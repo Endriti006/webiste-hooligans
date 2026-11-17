@@ -64,7 +64,7 @@ export function openLicenseDatabase(databasePath) {
         );
 
         CREATE TABLE IF NOT EXISTS processed_payments (
-          payment_provider TEXT NOT NULL CHECK (payment_provider IN ('paddle', 'paypal')),
+          payment_provider TEXT NOT NULL CHECK (payment_provider IN ('paddle', 'paypal', 'agentaos')),
           provider_event_id TEXT NOT NULL,
           license_key TEXT NOT NULL,
           email TEXT NOT NULL,
@@ -79,6 +79,35 @@ export function openLicenseDatabase(databasePath) {
           reset_at TEXT NOT NULL
         );
       `);
+
+      const processedPaymentsSchema = db.prepare(`
+        SELECT sql FROM sqlite_master
+        WHERE type = 'table' AND name = 'processed_payments'
+      `).get()?.sql || '';
+      if (/CHECK\s*\(\s*payment_provider\s+IN/i.test(processedPaymentsSchema) &&
+          !processedPaymentsSchema.includes("'agentaos'")) {
+        db.exec(`
+          CREATE TABLE processed_payments_agentaos_migration (
+            payment_provider TEXT NOT NULL CHECK (payment_provider IN ('paddle', 'paypal', 'agentaos')),
+            provider_event_id TEXT NOT NULL,
+            license_key TEXT NOT NULL,
+            email TEXT NOT NULL,
+            is_renewal INTEGER NOT NULL DEFAULT 0,
+            email_sent INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (payment_provider, provider_event_id)
+          );
+          INSERT INTO processed_payments_agentaos_migration (
+            payment_provider, provider_event_id, license_key, email,
+            is_renewal, email_sent, created_at
+          )
+          SELECT payment_provider, provider_event_id, license_key, email,
+            is_renewal, email_sent, created_at
+          FROM processed_payments;
+          DROP TABLE processed_payments;
+          ALTER TABLE processed_payments_agentaos_migration RENAME TO processed_payments;
+        `);
+      }
     });
     migrate.immediate();
     db.pragma('journal_mode = WAL');

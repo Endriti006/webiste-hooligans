@@ -13,12 +13,16 @@ import { createAdminTestCheckoutProof } from '../src/admin-test-checkout.js';
 
 const jwtSecret = 'a-test-signing-secret-long-enough-for-tests';
 const paddleTransactionId = 'txn_12345678901234567890';
+const agentaosSecret = 'agentaos-webhook-secret';
 const webhookBody = '{"event":"transaction.completed"}';
 function paddleSignature(body, timestamp = Math.floor(Date.now() / 1000)) {
   const hash = createHmac('sha256', 'paddle-webhook-secret')
     .update(`${timestamp}:${body}`)
     .digest('hex');
   return `ts=${timestamp};h1=${hash}`;
+}
+function agentaosSignature(body) {
+  return createHmac('sha256', agentaosSecret).update(body).digest('hex');
 }
 const paddlePriceTiers = getPaddlePriceConfiguration({
   PADDLE_PRICE_1M: 'pri_01m561f841xt3cr8gey0804ycm',
@@ -40,7 +44,9 @@ async function paymentFixture(context, {
   sendEmail,
   paddleCustomer = { email: 'buyer@example.com' },
   paypalEnabled = true,
-  paddleTestPriceId
+  paddleTestPriceId,
+  agentaosWebhookSecret = agentaosSecret,
+  agentaosCheckoutUrl = 'https://checkout.agentaos.ai/skinpreview'
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'skinpreview-payments-'));
   const filename = join(directory, 'licenses.db');
@@ -112,6 +118,8 @@ async function paymentFixture(context, {
     paddleEnvironment: 'sandbox',
     paddlePriceTiers,
     paddleTestPriceId,
+    agentaosWebhookSecret,
+    agentaosCheckoutUrl,
     paypalEnabled,
     paypalOrders: paypalEnabled ? orders : null,
     paypalPrices: paypalEnabled ? paypalPrices : new Map(),
@@ -121,6 +129,9 @@ async function paymentFixture(context, {
   });
 
   const app = express();
+  app.post('/api/webhooks/agentaos', express.raw({ type: 'application/json' }), (request, response, next) => {
+    handlers.agentaosWebhook(request, response).catch(next);
+  });
   app.post('/api/paddle-webhook', express.raw({ type: 'application/json' }), (request, response, next) => {
     handlers.paddleWebhook(request, response).catch(next);
   });
@@ -169,6 +180,7 @@ test('Paddle payment config includes only a valid server-detected country code',
   const withoutCountry = await fixture.request('/api/payment-config');
   const withoutCountryConfig = await withoutCountry.json();
   assert.equal(Object.hasOwn(withoutCountryConfig, 'countryCode'), false);
+  assert.equal(withoutCountryConfig.agentaosCheckoutUrl, 'https://checkout.agentaos.ai/skinpreview');
 
   const vercelCountry = await fixture.request('/api/payment-config', {
     headers: { 'x-vercel-ip-country': 'de' }
@@ -263,6 +275,134 @@ test('Paddle webhook validates its signature and issues an idempotent license', 
   assert.equal(fixture.db.prepare('SELECT provider_event_id FROM licenses').get().provider_event_id, paddleTransactionId);
   assert.equal(fixture.emails.length, 1);
   assert.equal(fixture.emails[0].to, 'buyer@example.com');
+});
+
+test('AgentaOS webhook maps EUR prices, verifies raw-body signatures, and fulfills each plan once', async (context) => {
+  const plans = [
+    { amount: '59.00', tier: '1m', days: 30 },
+    { amount: '295.00', tier: '6m', days: 180 },
+    { amount: '413.00', tier: '9m', days: 270 },
+    { amount: '531.00', tier: '12m', days: 365 }
+  ];
+
+  for (const [index, plan] of plans.entries()) {
+    const body = JSON.stringify({
+      type: 'payment.succeeded',
+      data: {
+        id: `agentaos-payment-${index}`,
+        amount: { value: plan.amount, currency: 'EUR' },
+        customer: { email: 'buyer@example.com' }
+      }
+    });
+    const fixture = await paymentFixture(context);
+    const request = {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [index === 1 ? 'webhook-signature' : 'x-agentaos-signature']: agentaosSignature(body)
+      },
+      body
+    };
+
+    assert.equal((await fixture.request('/api/webhooks/agentaos', request)).status, 200);
+    assert.equal((await fixture.request('/api/webhooks/agentaos', request)).status, 200);
+    const checkoutStatus = await fixture.request(
+      `/api/checkout-status?provider=agentaos&transactionId=agentaos-payment-${index}`
+    );
+    const checkoutResult = await checkoutStatus.json();
+    assert.equal(checkoutStatus.status, 200);
+    assert.equal(checkoutResult.status, 'completed');
+    assert.ok(checkoutResult.licenseKey);
+    const license = fixture.db.prepare(`
+      SELECT "key", email, payment_provider, expires_at, created_at
+      FROM licenses
+    `).get();
+    assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 1);
+    assert.equal(license.email, 'buyer@example.com');
+    assert.equal(license.payment_provider, 'agentaos');
+    assert.equal(
+      new Date(license.expires_at).getTime() - new Date(license.created_at).getTime(),
+      plan.days * 24 * 60 * 60 * 1000
+    );
+    assert.equal(fixture.db.prepare('SELECT payment_provider FROM processed_payments').get().payment_provider, 'agentaos');
+    assert.equal(fixture.emails.length, 1);
+    assert.equal(fixture.emails[0].to, 'buyer@example.com');
+    assert.match(fixture.emails[0].text, new RegExp(license.key));
+  }
+});
+
+test('AgentaOS webhook accepts standard Svix signatures and checkout.completed plan labels', async (context) => {
+  const signingSecret = `whsec_${Buffer.from(agentaosSecret).toString('base64')}`;
+  const body = JSON.stringify({
+    type: 'checkout.completed',
+    data: {
+      object: {
+        id: 'agentaos-checkout-123',
+        line_items: [{ name: '6 Months' }],
+        customer_details: { email: 'checkout@example.com' }
+      }
+    }
+  });
+  const messageId = 'msg_agentaos_123';
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const signature = createHmac('sha256', Buffer.from(agentaosSecret))
+    .update(`${messageId}.${timestamp}.${body}`)
+    .digest('base64');
+  const fixture = await paymentFixture(context, {
+    agentaosWebhookSecret: signingSecret
+  });
+  const response = await fixture.request('/api/webhooks/agentaos', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'svix-id': messageId,
+      'svix-timestamp': timestamp,
+      'svix-signature': `v1,${signature}`
+    },
+    body
+  });
+
+  assert.equal(response.status, 200);
+  const license = fixture.db.prepare('SELECT email, expires_at, created_at FROM licenses').get();
+  assert.equal(license.email, 'checkout@example.com');
+  assert.equal(
+    new Date(license.expires_at).getTime() - new Date(license.created_at).getTime(),
+    180 * 24 * 60 * 60 * 1000
+  );
+  assert.equal(fixture.emails[0].to, 'checkout@example.com');
+});
+
+test('AgentaOS rejects invalid signatures and non-EUR amounts without issuing a license', async (context) => {
+  const body = JSON.stringify({
+    type: 'payment.succeeded',
+    data: {
+      id: 'agentaos-payment-invalid',
+      amount: { value: '59.00', currency: 'USD' },
+      customer: { email: 'buyer@example.com' }
+    }
+  });
+  const fixture = await paymentFixture(context);
+  const response = await fixture.request('/api/webhooks/agentaos', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'webhook-signature': 'invalid'
+    },
+    body
+  });
+  assert.equal(response.status, 401);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 0);
+
+  const validSignatureResponse = await fixture.request('/api/webhooks/agentaos', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-agentaos-signature': agentaosSignature(body)
+    },
+    body
+  });
+  assert.equal(validSignatureResponse.status, 400);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 0);
 });
 
 test('Paddle webhook uses billing email and fetches customer email when omitted', async (context) => {
