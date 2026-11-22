@@ -1,5 +1,6 @@
 import { Resend } from 'resend';
 import { createTransport } from 'nodemailer';
+import { productConfig } from './productConfig.js';
 
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (character) => ({
@@ -80,14 +81,14 @@ export function createEmailSender(
       : '';
     if (user || password) {
       const { transport } = getSmtpTransport();
-      const isLicenseEmail = subject.startsWith('Your SkinPreview Studio Pro License');
+      const isLicenseEmail = subject.startsWith(productConfig.email.licenseSubjectPrefix);
       console.log(
         isLicenseEmail ? '[Mailer] Sending license email to:' : '[Mailer] Sending email to:',
         to
       );
       try {
         return await transport.sendMail({
-          from: `SkinPreview Studio Pro <${user}>`,
+          from: `${productConfig.brandName} <${user}>`,
           to,
           subject,
           text,
@@ -107,7 +108,7 @@ export function createEmailSender(
       );
     }
 
-    const isLicenseEmail = subject.startsWith('Your SkinPreview Studio Pro License');
+    const isLicenseEmail = subject.startsWith(productConfig.email.licenseSubjectPrefix);
     console.log(
       isLicenseEmail ? '[Mailer] Sending license email to:' : '[Mailer] Sending email to:',
       to
@@ -156,14 +157,11 @@ export function createEmailSender(
 
 export function licenseEmail(key, isRenewal) {
   const safeKey = escapeHtml(key);
-  const subject = isRenewal
-    ? 'Your SkinPreview Studio Pro License renewal'
-    : 'Your SkinPreview Studio Pro License key';
 
   return {
-    subject,
-    text: `Your SkinPreview Studio Pro License key is ${key}. Keep it private and enter it in the SkinPreview Studio desktop application to activate your single-device license.`,
-    html: `<p>Your SkinPreview Studio Pro License key is:</p><p><strong>${safeKey}</strong></p><p>Keep it private and enter it in the SkinPreview Studio desktop application to activate your single-device license.</p>`
+    subject: productConfig.email.licenseSubject(isRenewal),
+    text: productConfig.email.licenseText(key),
+    html: productConfig.email.licenseHtml(safeKey)
   };
 }
 
@@ -171,8 +169,8 @@ export function loginCodeEmail(code) {
   const safeCode = escapeHtml(code);
 
   return {
-    subject: 'Your SkinPreview Studio Pro sign-in code',
-    text: `Your sign-in code is ${code}. It expires in 10 minutes. If you did not request it, you can ignore this email.`,
-    html: `<p>Your sign-in code is:</p><p><strong>${safeCode}</strong></p><p>It expires in 10 minutes. If you did not request it, you can ignore this email.</p>`
+    subject: productConfig.email.loginSubject,
+    text: productConfig.email.loginText(code),
+    html: productConfig.email.loginHtml(safeCode)
   };
 }

@@ -2,14 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createEmailSender, licenseEmail, loginCodeEmail } from '../src/email.js';
 
-test('license and account emails use SkinPreview Studio Pro branding', () => {
+test('license and account emails use NordicUI Studio branding', () => {
   const license = licenseEmail('ABCDE-FGHIJ-KLMNO-PQRST', false);
-  assert.equal(license.subject, 'Your SkinPreview Studio Pro License key');
-  assert.match(license.text, /SkinPreview Studio Pro License key/);
-  assert.match(license.html, /SkinPreview Studio desktop application/);
+  assert.equal(license.subject, 'Your NordicUI Pro Access key');
+  assert.match(license.text, /NordicUI Pro access key/);
+  assert.match(license.html, /private component registry/);
 
   const signIn = loginCodeEmail('123456');
-  assert.equal(signIn.subject, 'Your SkinPreview Studio Pro sign-in code');
+  assert.equal(signIn.subject, 'Your NordicUI Studio sign-in code');
   assert.match(signIn.html, /123456/);
 });
 
@@ -78,7 +78,7 @@ test('email sender uses configured Gmail SMTP for arbitrary customer recipients'
   let sentMessage;
   const sendEmail = createEmailSender(
     'unused-resend-key',
-    'SkinPreview Studio Pro <support@example.com>',
+    'NordicUI Studio <support@example.com>',
     {
       smtpUser: 'sender@gmail.com',
       smtpPass: 'smtp app-pass word',
@@ -111,7 +111,7 @@ test('email sender uses configured Gmail SMTP for arbitrary customer recipients'
     auth: { user: 'sender@gmail.com', pass: 'smtpapp-password' }
   });
   assert.equal(sentMessage.to, 'customer@hotmail.com');
-  assert.equal(sentMessage.from, 'SkinPreview Studio Pro <sender@gmail.com>');
+  assert.equal(sentMessage.from, 'NordicUI Studio <sender@gmail.com>');
   assert.equal(result.messageId, 'smtp-message-id');
 });
 

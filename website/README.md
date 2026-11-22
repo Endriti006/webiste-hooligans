@@ -1,4 +1,4 @@
-# SkinPreview Studio license server
+# NordicUI Studio storefront and license server
 
 ## What this is
 A tiny FastAPI server with a SQLite database. It activates and re-checks license keys,

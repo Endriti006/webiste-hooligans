@@ -1,33 +1,16 @@
 import { useEffect, useState } from 'react';
 import { Link, NavLink, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
+import { storeConfig } from './config/storeConfig.js';
 
-const plans = [
-  { id: '1m', days: '1 Month', title: 'SkinPreview Studio Pro — 1 Month', price: '€59', detail: 'One month of access' },
-  { id: '6m', days: '6 Months', title: 'SkinPreview Studio Pro — 6 Months', price: '€295', detail: 'Six months of access' },
-  { id: '9m', days: '9 Months', title: 'SkinPreview Studio Pro — 9 Months', price: '€413', detail: 'Nine months of access' },
-  { id: '1y', days: '1 Year', title: 'SkinPreview Studio Pro — 1 Year', price: '€531', detail: 'Best for long-term use' }
-];
-
-const supportEmail = 'support@skinpreviewstudio.com';
-
-const productFeatures = [
-  {
-    title: '3D Asset & Skin Inspector',
-    description: 'Preview character models, skins, and textures in real time before applying them to your project.'
-  },
-  {
-    title: 'Workspace HUD Customization',
-    description: 'Organize custom UI overlays, hotkeys, and layout presets tailored to your display.'
-  },
-  {
-    title: 'Performance Telemetry',
-    description: 'Monitor frame times, rendering metrics, and resource usage with lightweight desktop overlays.'
-  },
-  {
-    title: 'Cloud Preset Sync',
-    description: 'Save and load your favorite visual configurations across sessions with single-device license management.'
-  }
-];
+const {
+  brandName,
+  brandMark,
+  brandDescription,
+  features: productFeatures,
+  plans,
+  pricing,
+  merchant
+} = storeConfig;
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -55,9 +38,9 @@ async function api(path, options = {}) {
 function Header() {
   return (
     <header className="site-header">
-      <Link className="brand" to="/" aria-label="SkinPreview Studio home">
-        <span className="brand-mark">S</span>
-        <span>SkinPreview Studio</span>
+      <Link className="brand" to="/" aria-label={`${brandName} home`}>
+        <span className="brand-mark">{brandMark}</span>
+        <span>{brandName}</span>
       </Link>
       <nav aria-label="Main navigation">
         <NavLink to="/#how-it-works">How it works</NavLink>
@@ -72,18 +55,32 @@ function Header() {
 function Footer() {
   return (
     <footer className="site-footer">
-      <Link className="brand footer-brand" to="/">
-        <span className="brand-mark">S</span>
-        <span>SkinPreview Studio</span>
-      </Link>
-      <p>Real-time 3D asset and texture previewing for digital creators.</p>
-      <nav className="footer-links" aria-label="Legal and help">
-        <Link to="/terms">Terms &amp; Conditions</Link>
-        <Link to="/privacy">Privacy Policy</Link>
-        <Link to="/refund-policy">Refund Policy</Link>
-        <Link to="/faq">FAQ</Link>
-        <a href={`mailto:${supportEmail}`}>{supportEmail}</a>
-      </nav>
+      <div className="footer-merchant">
+        <Link className="brand footer-brand" to="/">
+          <span className="brand-mark">{brandMark}</span>
+          <span>{brandName}</span>
+        </Link>
+        <p>{brandDescription}</p>
+        <dl className="merchant-details">
+          <div><dt>Merchant</dt><dd>{merchant.businessName}</dd></div>
+          <div><dt>Registration</dt><dd>{merchant.registrationNumber}</dd></div>
+          <div><dt>Address</dt><dd>{merchant.address}</dd></div>
+          <div><dt>Support</dt><dd><a href={`mailto:${merchant.supportEmail}`}>{merchant.supportEmail}</a> · {merchant.supportPhone}</dd></div>
+        </dl>
+      </div>
+      <div className="footer-bottom">
+        <nav className="footer-links" aria-label="Legal and help">
+          <Link to="/terms">Terms of Service</Link>
+          <Link to="/privacy">Privacy Policy</Link>
+          <Link to="/refund-policy">Refund &amp; Delivery</Link>
+          <Link to="/faq">FAQ</Link>
+        </nav>
+        <div className="payment-badges" aria-label="Accepted payment providers">
+          <span>Visa</span>
+          <span>Mastercard</span>
+          <span>Paysera</span>
+        </div>
+      </div>
     </footer>
   );
 }
@@ -101,14 +98,14 @@ function LandingPage() {
     setCheckoutError('');
     setCheckoutPending(true);
     try {
-      const checkout = await api('/api/checkout/nowpayments', {
+      const checkout = await api('/api/checkout/create-session', {
         method: 'POST',
         body: JSON.stringify({ tier, email })
       });
-      window.location.href = checkout.invoiceUrl;
+      window.location.assign(checkout.redirectUrl);
     } catch (error) {
-      console.error('Could not open NOWPayments checkout:', error);
-      setCheckoutError(error.message || 'NOWPayments checkout could not be opened. Please try again.');
+      console.error('Could not open Paysera checkout:', error);
+      setCheckoutError(error.message || 'Paysera checkout could not be opened. Please try again.');
       setCheckoutPending(false);
     }
   }
@@ -117,8 +114,8 @@ function LandingPage() {
     <>
       <main className="pricing-page">
         <section className="pricing-intro" id="passes">
-          <h1>Real-Time 3D Skin &amp; Asset Previewing</h1>
-          <p>Inspect textures, test outfit combinations, and customize your workspace layout with zero rendering lag.</p>
+          <h1>{storeConfig.hero.heading}</h1>
+          <p>{storeConfig.hero.description}</p>
         </section>
 
         <section className="plan-grid" aria-label="License plans">
@@ -140,7 +137,7 @@ function LandingPage() {
                   {checkoutPending ? 'Opening checkout…' : 'Get started'}
                 </button>
                 <div className="plan-divider" />
-                <h3 className="included-heading">Included with every license</h3>
+                <h3 className="included-heading">{pricing.includedHeading}</h3>
                 <ul className="plan-features">
                   {productFeatures.map((feature) => (
                     <li key={feature.title}><FeatureCheck />{feature.title}</li>
@@ -150,16 +147,16 @@ function LandingPage() {
             );
           })}
         </section>
-        <p className="price-note">Pay with crypto via NOWPayments. Your license key is generated automatically after confirmation.</p>
+        <p className="price-note">{pricing.paymentNote}</p>
         {checkoutError && <p className="form-error" role="alert">{checkoutError}</p>}
-        <p className="payment-note">Your SkinPreview Studio Pro License key appears after payment confirmation and is also emailed to you.</p>
+        <p className="payment-note">{pricing.deliveryNote}</p>
       </main>
 
       <section className="section how-section" id="how-it-works">
         <div className="page-wrap">
           <div className="section-heading">
-            <div><div className="eyebrow">CREATOR TOOLKIT</div><h2>Built for real-time workflows.</h2></div>
-            <p>Complete your purchase using NOWPayments secure crypto checkout. Payment details stay with your chosen provider.</p>
+            <div><div className="eyebrow">{pricing.sectionEyebrow}</div><h2>{pricing.sectionHeading}</h2></div>
+            <p>{pricing.sectionDescription}</p>
           </div>
           <div className="steps-grid">
             {productFeatures.map((feature, index) => (
@@ -173,7 +170,7 @@ function LandingPage() {
         </div>
       </section>
       <section className="closing-cta page-wrap">
-        <div><div className="eyebrow">YOUR ACCOUNT, YOUR KEYS</div><h2>Need a hand with a device move?</h2><p>Sign in to view your license status, expiry, and PC move options.</p></div>
+        <div><div className="eyebrow">{pricing.accountEyebrow}</div><h2>{pricing.accountHeading}</h2><p>{pricing.accountDescription}</p></div>
         <Link className="button button-primary" to="/account">Manage my account <span>↗</span></Link>
       </section>
     </>
@@ -319,8 +316,8 @@ function SuccessPage() {
       <h1>{checkout ? 'Your license is ready.' : 'Confirming your payment…'}</h1>
       <p className="muted">
         {checkout
-          ? 'Your license key is ready below and will be delivered to your checkout email.'
-          : 'We are waiting for the payment provider to confirm your purchase. This page checks automatically.'}
+          ? 'Your access key is ready below and has been queued for delivery to your checkout email.'
+          : 'We are waiting for Paysera to confirm your purchase. This page checks automatically.'}
       </p>
       {!checkout && checkoutStatus && (
         <p className="payment-note" role="status">
@@ -333,27 +330,27 @@ function SuccessPage() {
             <li>
               <span className="onboarding-number">01</span>
               <div className="onboarding-content">
-                <h2>Copy your activation key</h2>
+                <h2>Copy your access key</h2>
                 <code id="license-key">{checkout.licenseKey}</code>
                 <button className="button button-outline" onClick={copyKey}>Copy Key</button>
                 {copyMessage && <p className="onboarding-message" role="status">{copyMessage}</p>}
                 <p className="form-hint">
-                  A copy is also delivered to your checkout email. Your key is stored safely in your account.
+                  A copy is also delivered to your checkout email. Your key is stored in your account.
                 </p>
               </div>
             </li>
             <li>
               <span className="onboarding-number">02</span>
               <div className="onboarding-content">
-                <h2>Open SkinPreview Studio</h2>
-                <p>Enter your license key in SkinPreview Studio to activate your license.</p>
+                <h2>Unlock the private registry</h2>
+                <p>Use your access key with the registry instructions delivered in the confirmation email.</p>
               </div>
             </li>
             <li>
               <span className="onboarding-number">03</span>
               <div className="onboarding-content">
-                <h2>Manage your license</h2>
-                <p>Review your license status or move it to a new device from your account. Device resets are limited to once every 24 hours.</p>
+                <h2>Manage your access</h2>
+                <p>Review your license status or move it to a new device from your account. Device resets are available once every 24 hours.</p>
               </div>
             </li>
           </ol>
@@ -361,7 +358,7 @@ function SuccessPage() {
       )}
       {!checkout && !providerOrderIdValid && (
         <p className="form-hint" role="status">
-          Payment completed. We&apos;re finalizing your license. Your key will arrive by email as soon as blockchain confirmation finishes.
+          Payment completed. We&apos;re finalizing your access. Your key will arrive by email as soon as Paysera confirms the payment.
         </p>
       )}
       {error && <p className={error.includes('temporarily limited') ? 'form-hint' : 'form-error'} role={error.includes('temporarily limited') ? 'status' : 'alert'}>{error}</p>}
@@ -383,6 +380,21 @@ function SuccessPage() {
       )}
       <div className="success-actions">
         <Link className="button button-outline" to="/account">Go to my account <span>↗</span></Link>
+      </div>
+    </main>
+  );
+}
+
+function CancelPage() {
+  return (
+    <main className="narrow-page success-page">
+      <span className="success-mark cancelled-mark" aria-hidden="true">×</span>
+      <div className="eyebrow">CHECKOUT CANCELLED</div>
+      <h1>Your order was not completed.</h1>
+      <p className="muted">No payment was recorded. You can return to the storefront and choose your plan again.</p>
+      <div className="success-actions">
+        <Link className="button button-primary" to="/">Return to plans</Link>
+        <a className="button button-outline" href={`mailto:${merchant.supportEmail}`}>Contact support</a>
       </div>
     </main>
   );
@@ -820,40 +832,13 @@ function formatDate(value) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' }).format(date);
 }
 
-const faqs = [
-  {
-    question: 'What can I preview with SkinPreview Studio?',
-    answer: 'Inspect 3D character models, skins, and textures in real time before applying assets to your project.'
-  },
-  {
-    question: 'Can I customize my workspace?',
-    answer: 'Yes. Arrange HUD overlays, hotkeys, and layout presets to suit your display and creative workflow.'
-  },
-  {
-    question: 'What performance data can I monitor?',
-    answer: 'Lightweight desktop overlays display frame times, rendering metrics, and resource usage while you work.'
-  },
-  {
-    question: 'Can I sync visual presets?',
-    answer: 'Cloud Preset Sync saves and loads your visual configurations across sessions. A license is activated on one device at a time.'
-  },
-  {
-    question: 'How do I activate my single-device license?',
-    answer: 'Enter the license key sent after purchase in SkinPreview Studio. Your license is bound to one device; you can manage its hardware binding from your account.'
-  },
-  {
-    question: 'Can I move my license to another device?',
-    answer: 'Sign in to your account and clear the current hardware binding to activate on another device. A hardware reset is available once every 24 hours.'
-  }
-];
-
 function FaqPage() {
   return (
     <main className="faq-page page-wrap">
       <div className="eyebrow">GOOD TO KNOW</div>
       <h1>Questions?<br /><span>We have answers.</span></h1>
       <div className="faq-list">
-        {faqs.map((item) => (
+        {storeConfig.faqs.map((item) => (
           <details key={item.question}>
             <summary>{item.question}<span aria-hidden="true">+</span></summary>
             <p>
@@ -862,47 +847,12 @@ function FaqPage() {
           </details>
         ))}
       </div>
-      <p className="policy-note">SkinPreview Studio Pro licenses provide time-limited access to the desktop utility and its visual workflow features.</p>
+      <p className="policy-note">{storeConfig.faqNote}</p>
     </main>
   );
 }
 
-const legalPolicies = {
-  '/terms': {
-    eyebrow: 'LEGAL',
-    title: 'Terms of Service',
-    sections: [
-      ['The service', 'A purchase provides a time-limited SkinPreview Studio Pro License for SkinPreview Studio, a standalone 3D asset and texture preview utility for digital creators. Each license is a one-time purchase and does not renew automatically. A license is intended for one device; an account holder can clear its hardware binding once every 24 hours.'],
-      ['Delivery and activation', 'After the payment provider confirms a purchase, a license key is stored with the account and displayed on the checkout confirmation page when available. A copy is also sent to the email address used at checkout. Enter the key in SkinPreview Studio to activate the license on one device.'],
-      ['Acceptable use', 'You are responsible for protecting your license key and using SkinPreview Studio and any third-party services lawfully. These terms do not limit consumer rights that cannot legally be excluded.'],
-      ['Payments and availability', 'Payments are processed through NOWPayments. Its checkout, privacy, and payment terms also apply to the parts of your transaction it handles. We may update or maintain the website and software; these terms do not limit consumer rights that cannot legally be excluded.'],
-      ['Questions', 'For purchase or account questions, contact SkinPreview Studio Pro Support at support@skinpreviewstudio.com. Include your purchase email and transaction reference.']
-    ]
-  },
-  '/privacy': {
-    eyebrow: 'LEGAL',
-    title: 'Privacy Policy',
-    sections: [
-      ['Who is responsible', 'SkinPreview Studio is responsible for handling the personal information described in this policy. For privacy questions or requests, email support@skinpreviewstudio.com.'],
-      ['Information we handle', 'For license activation and support, we process the checkout email address and the hardware identifier (HWID) used to bind a license to a PC. We also retain the license key, purchase provider and transaction reference, license status and expiry, and account sign-in code hashes needed to deliver purchases and operate account features. The website may process limited request metadata for security. We do not receive or store full payment-card details.'],
-      ['How information is used', 'We use this information to confirm purchases, deliver and validate licenses, provide account access, send sign-in and license emails, support the once-per-24-hour hardware reset, and protect the service.'],
-      ['Service providers', 'NOWPayments processes payment details for checkout. Transactional email is delivered through our configured email provider. These providers handle information under their own terms and privacy policies.'],
-      ['Storage and security', 'License, transaction-reference, and account records are retained as needed to operate the purchased service and provide support. We use access controls and security measures intended to protect these records, but no internet service can guarantee absolute security.'],
-      ['Your choices', 'You may use your account to review license status and expiry or request an eligible hardware reset. For privacy questions or requests, email support@skinpreviewstudio.com.'],
-    ]
-  },
-  '/refund-policy': {
-    eyebrow: 'LEGAL',
-    title: 'Refund & Cancellation Policy',
-    sections: [
-      ['One-time purchases', 'SkinPreview Studio Pro Licenses are one-time digital software purchases and do not renew automatically. There is no recurring subscription to cancel.'],
-      ['14-day right to cancel', 'If you are a consumer, you may cancel your purchase within 14 days from the day the contract is concluded, without giving a reason, subject to applicable law. To exercise this right, send us a clear statement before the cancellation period expires.'],
-      ['Digital content', 'If you expressly request that digital content be supplied during the 14-day cancellation period, your cancellation right may end once supply begins only where applicable law permits and after you have given the required express consent and acknowledged that consequence. No general activation rule removes statutory cancellation rights.'],
-      ['How to request a refund', 'Email SkinPreview Studio Pro Support at support@skinpreviewstudio.com with your purchase email and transaction reference. We will assist with the applicable payment-provider refund process.'],
-      ['Consumer rights', 'Nothing in this policy limits mandatory consumer rights. NOWPayments checkout terms may also apply to the payment-provider process.']
-    ]
-  }
-};
+const legalPolicies = storeConfig.legal;
 
 function LegalPage({ policy }) {
   return (
@@ -918,9 +868,9 @@ function LegalPage({ policy }) {
         ))}
       </article>
       <nav className="legal-navigation" aria-label="Legal pages">
-        <Link to="/terms">Terms &amp; Conditions</Link>
+        <Link to="/terms">Terms of Service</Link>
         <Link to="/privacy">Privacy Policy</Link>
-        <Link to="/refund-policy">Refund Policy</Link>
+        <Link to="/refund-policy">Refund &amp; Delivery Policy</Link>
         <Link to="/faq">FAQ</Link>
       </nav>
     </main>
@@ -939,6 +889,8 @@ export default function App() {
         <Route path="/" element={<HomePage />} />
         <Route path="/welcome" element={<SuccessPage />} />
         <Route path="/success" element={<SuccessPage />} />
+        <Route path="/payment/success" element={<SuccessPage />} />
+        <Route path="/payment/cancel" element={<CancelPage />} />
         <Route path="/admin-test" element={<AdminTestPage />} />
         <Route path="/account" element={<AccountPage />} />
         <Route path="/faq" element={<FaqPage />} />

@@ -48,7 +48,7 @@ function createPythonLicenseDatabase(filename) {
 }
 
 test('database migration adds payment metadata once without replacing the shared licenses table', (context) => {
-  const directory = mkdtempSync(join(tmpdir(), 'skinpreview-website-'));
+  const directory = mkdtempSync(join(tmpdir(), 'nordicui-website-'));
   const filename = join(directory, 'licenses.db');
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   createPythonLicenseDatabase(filename);
@@ -102,12 +102,12 @@ test('database migration adds payment metadata once without replacing the shared
   secondOpen.prepare(`
     INSERT INTO processed_payments (
       payment_provider, provider_event_id, license_key, email, created_at
-    ) VALUES ('nowpayments', 'new-payment', 'ABCDE-FGHIJ-KLMNO-PQRST', 'owner@example.com', '2026-01-02T00:00:00.000Z')
+    ) VALUES ('paysera', 'new-payment', 'ABCDE-FGHIJ-KLMNO-PQRST', 'owner@example.com', '2026-01-02T00:00:00.000Z')
   `).run();
   assert.equal(
     secondOpen.prepare('SELECT payment_provider FROM processed_payments WHERE provider_event_id = ?')
       .get('new-payment').payment_provider,
-    'nowpayments'
+    'paysera'
   );
   const checkoutColumns = Object.fromEntries(
     secondOpen.pragma('table_info(checkout_orders)').map((column) => [column.name, column])
@@ -130,7 +130,7 @@ test('database migration adds payment metadata once without replacing the shared
 });
 
 test('database refuses a SQLite file without the existing Python licenses schema', (context) => {
-  const directory = mkdtempSync(join(tmpdir(), 'skinpreview-website-invalid-'));
+  const directory = mkdtempSync(join(tmpdir(), 'nordicui-website-invalid-'));
   const filename = join(directory, 'licenses.db');
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   const db = new Database(filename);

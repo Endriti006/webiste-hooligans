@@ -11,7 +11,7 @@ import { openLicenseDatabase } from '../src/database.js';
 import { InMemoryRateLimiter } from '../src/rate-limit.js';
 
 async function adminFixture(context) {
-  const directory = mkdtempSync(join(tmpdir(), 'skinpreview-admin-'));
+  const directory = mkdtempSync(join(tmpdir(), 'nordicui-admin-'));
   const filename = join(directory, 'licenses.db');
   const initialDb = new Database(filename);
   initialDb.exec(`

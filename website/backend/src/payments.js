@@ -1,16 +1,23 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { addDays, generateLicenseKey, normalizeEmail, TIERS } from './license.js';
 import { licenseEmail } from './email.js';
+import { productConfig } from './productConfig.js';
 
 const EMAIL_LOCK_DURATION_MS = 2 * 60 * 1000;
 const EMAIL_RETRY_DELAYS_MS = [0, 2_000, 5_000];
 
-export const CHECKOUT_TIERS = Object.freeze({
-  '1m': { amount: 59, licenseTier: '1m' },
-  '6m': { amount: 295, licenseTier: '6m' },
-  '9m': { amount: 413, licenseTier: '9m' },
-  '1y': { amount: 531, licenseTier: '12m' }
-});
+export const CHECKOUT_TIERS = Object.freeze(
+  Object.fromEntries(
+    productConfig.plans.map((plan) => [
+      plan.id,
+      Object.freeze({
+        amount: plan.amount,
+        licenseTier: plan.licenseTier,
+        title: plan.title
+      })
+    ])
+  )
+);
 
 export class PaymentError extends Error {
   constructor(status, message) {
@@ -19,37 +26,49 @@ export class PaymentError extends Error {
   }
 }
 
-function sortedJsonValue(value) {
-  if (Array.isArray(value)) {
-    return value.map(sortedJsonValue);
+export function encodePayseraData(payload) {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries(payload)) {
+    query.set(name, String(value));
   }
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(
-      Object.keys(value)
-        .sort()
-        .map((key) => [key, sortedJsonValue(value[key])])
-    );
+  return Buffer.from(query.toString(), 'utf8')
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+}
+
+export function decodePayseraData(data) {
+  if (typeof data !== 'string' || !data) {
+    throw new PaymentError(400, 'Paysera callback is missing payment data.');
   }
-  return value;
+
+  const standardBase64 = data.replace(/-/g, '+').replace(/_/g, '/');
+  const padding = (4 - (standardBase64.length % 4)) % 4;
+  let decoded;
+  try {
+    decoded = Buffer.from(`${standardBase64}${'='.repeat(padding)}`, 'base64')
+      .toString('utf8');
+  } catch {
+    throw new PaymentError(400, 'Paysera callback contains invalid payment data.');
+  }
+  if (!decoded || /�/.test(decoded)) {
+    throw new PaymentError(400, 'Paysera callback contains invalid payment data.');
+  }
+  return new URLSearchParams(decoded);
 }
 
-export function sortedPaymentJson(payload) {
-  return JSON.stringify(sortedJsonValue(payload));
+export function createPayseraSignature(data, password) {
+  return createHash('md5').update(`${data}${password}`).digest('hex');
 }
 
-export function createNowPaymentsSignature(payload, secret) {
-  return createHmac('sha512', secret)
-    .update(sortedPaymentJson(payload))
-    .digest('hex');
-}
-
-export function verifyNowPaymentsSignature(payload, signature, secret) {
-  if (!secret || typeof signature !== 'string' || !/^[a-f0-9]{128}$/i.test(signature)) {
+export function verifyPayseraSignature(data, signature, password) {
+  if (!password || typeof data !== 'string' || typeof signature !== 'string' ||
+      !/^[a-f0-9]{32}$/i.test(signature)) {
     return false;
   }
-  const expected = Buffer.from(createNowPaymentsSignature(payload, secret), 'hex');
+  const expected = Buffer.from(createPayseraSignature(data, password), 'hex');
   const supplied = Buffer.from(signature, 'hex');
-  return supplied.length === expected.length && timingSafeEqual(expected, supplied);
+  return expected.length === supplied.length && timingSafeEqual(expected, supplied);
 }
 
 function createOrderId() {
@@ -90,14 +109,12 @@ function parseOrderId(value) {
   return value;
 }
 
-function paymentIdFrom(payload) {
-  const value = payload?.payment_id;
-  if ((typeof value !== 'string' && typeof value !== 'number') ||
-      !String(value) ||
-      String(value).length > 128) {
+function paymentIdFrom(params) {
+  const value = params.get('requestid') || params.get('paymentid') || params.get('orderid');
+  if (!value || value.length > 128) {
     return null;
   }
-  return String(value);
+  return value;
 }
 
 export async function dispatchLicenseEmailWithLock({
@@ -175,7 +192,7 @@ export async function dispatchLicenseEmailWithLock({
         db.prepare(`
           UPDATE processed_payments
           SET email_sent = 1
-          WHERE payment_provider = 'nowpayments' AND order_id = ?
+          WHERE payment_provider = 'paysera' AND order_id = ?
         `).run(orderId);
       }
       return { sent: delivered.changes === 1, skipped: false, attempts: attempt + 1 };
@@ -191,17 +208,17 @@ export async function dispatchLicenseEmailWithLock({
     WHERE order_id = ? AND email_status = 'sending'
   `).run(failedAt, orderId);
   console.error(
-    `License email delivery failed (nowpayments, ${orderId}):`,
+    `License email delivery failed (paysera, ${orderId}):`,
     lastError instanceof Error ? lastError.message : 'Unknown email provider error'
   );
   return { sent: false, skipped: false, attempts: EMAIL_RETRY_DELAYS_MS.length };
 }
 
-function fulfillFinishedPayment(db, payload) {
-  const orderId = payload.order_id;
-  const paymentId = paymentIdFrom(payload);
+function fulfillFinishedPayment(db, params) {
+  const orderId = params.get('orderid');
+  const paymentId = paymentIdFrom(params);
   if (!paymentId) {
-    throw new PaymentError(400, 'NOWPayments webhook is missing a valid payment ID.');
+    throw new PaymentError(400, 'Paysera callback is missing a valid payment reference.');
   }
 
   const transaction = db.transaction(() => {
@@ -225,7 +242,7 @@ function fulfillFinishedPayment(db, payload) {
     const claimed = db.prepare(`
       UPDATE checkout_orders
       SET status = 'finished',
-          provider_status = 'finished',
+          provider_status = '1',
           payment_id = ?,
           updated_at = ?
       WHERE order_id = ? AND status = 'pending'
@@ -240,19 +257,18 @@ function fulfillFinishedPayment(db, payload) {
     }
     const licenseKey = generateLicenseKey();
     const expiresAt = addDays(now, TIERS[tier.licenseTier].days).toISOString();
-    const amount = Number(payload.price_amount);
-    const currency = String(payload.price_currency).toLowerCase();
+    const amountCents = Number(params.get('amount'));
 
     db.prepare(`
       INSERT INTO licenses (
         "key", hwid, status, expires_at, created_at, activated_at,
         last_seen_at, activation_count, note, email, payment_provider, provider_event_id
-      ) VALUES (?, NULL, 'active', ?, ?, NULL, NULL, 0, ?, ?, 'nowpayments', ?)
+      ) VALUES (?, NULL, 'active', ?, ?, NULL, NULL, 0, ?, ?, 'paysera', ?)
     `).run(
       licenseKey,
       expiresAt,
       timestamp,
-      'Purchased via NOWPayments',
+      'Purchased via Paysera',
       order.email,
       paymentId
     );
@@ -260,8 +276,8 @@ function fulfillFinishedPayment(db, payload) {
       INSERT INTO processed_payments (
         payment_provider, provider_event_id, license_key, email,
         is_renewal, email_sent, created_at, order_id, amount, currency
-      ) VALUES ('nowpayments', ?, ?, ?, 0, 0, ?, ?, ?, ?)
-    `).run(paymentId, licenseKey, order.email, timestamp, orderId, amount, currency);
+      ) VALUES ('paysera', ?, ?, ?, 0, 0, ?, ?, ?, 'EUR')
+    `).run(paymentId, licenseKey, order.email, timestamp, orderId, amountCents / 100);
     db.prepare(`
       UPDATE checkout_orders
       SET license_key = ?, updated_at = ?
@@ -275,27 +291,33 @@ function fulfillFinishedPayment(db, payload) {
     return transaction.immediate();
   } catch (error) {
     if (error?.code === 'SQLITE_CONSTRAINT_UNIQUE') {
-      console.warn(`Rejected duplicate NOWPayments payment ID: ${paymentId}`);
+      console.warn(`Rejected duplicate Paysera payment reference: ${paymentId}`);
       return { duplicate: true, paymentConflict: true };
     }
     throw error;
   }
 }
 
+function callbackValue(request, name) {
+  return request.query?.[name] ?? request.body?.[name];
+}
+
+function callbackOk(response) {
+  response.status(200).type('text/plain').send('OK');
+}
+
 export function createPaymentHandlers({
   db,
   sendEmail,
-  nowpaymentsApiKey = '',
-  nowpaymentsIpnSecret = '',
-  nowpaymentsApiBase = 'https://api.nowpayments.io/v1',
-  publicBaseUrl = '',
-  fetchImpl = globalThis.fetch,
+  payseraProjectId = '',
+  payseraSignPassword = '',
+  payseraTestMode = '0',
+  frontendUrl = '',
+  backendUrl = '',
   sleep
 }) {
-  const apiBase = nowpaymentsApiBase.replace(/\/+$/, '');
-
   return {
-    async createNowPaymentsCheckout(request, response) {
+    createCheckoutSession(request, response) {
       const email = normalizeEmail(request.body?.email);
       const tier = typeof request.body?.tier === 'string' ? request.body.tier : '';
       const checkoutTier = CHECKOUT_TIERS[tier];
@@ -305,20 +327,20 @@ export function createPaymentHandlers({
       if (!checkoutTier) {
         throw new PaymentError(400, 'Choose a valid license tier.');
       }
-      if (!nowpaymentsApiKey) {
-        throw new PaymentError(503, 'NOWPayments checkout is not configured.');
+      if (!payseraProjectId || !payseraSignPassword) {
+        throw new PaymentError(503, 'Paysera checkout is not configured.');
       }
-      if (typeof fetchImpl !== 'function') {
-        throw new PaymentError(503, 'NOWPayments checkout is not available.');
+      if (!['0', '1'].includes(String(payseraTestMode))) {
+        throw new PaymentError(503, 'PAYSERA_TEST_MODE must be 0 or 1.');
       }
 
-      const baseUrl = assertAbsoluteHttpUrl(
-        publicBaseUrl,
-        'NOWPayments checkout public URL is not configured.'
+      const safeFrontendUrl = assertAbsoluteHttpUrl(
+        frontendUrl,
+        'Paysera checkout frontend URL is not configured.'
       );
-      assertAbsoluteHttpUrl(
-        apiBase,
-        'NOWPayments API base URL is invalid.'
+      const safeBackendUrl = assertAbsoluteHttpUrl(
+        backendUrl,
+        'Paysera checkout callback URL is not configured.'
       );
       const orderId = createOrderId();
       const now = new Date().toISOString();
@@ -326,53 +348,26 @@ export function createPaymentHandlers({
         INSERT INTO checkout_orders (
           order_id, email, tier, expected_amount_eur, currency,
           status, provider_status, email_status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 'eur', 'pending', 'created', 'unsent', ?, ?)
+        ) VALUES (?, ?, ?, ?, 'EUR', 'pending', 'created', 'unsent', ?, ?)
       `).run(orderId, email, tier, checkoutTier.amount, now, now);
 
-      let invoiceResponse;
-      try {
-        invoiceResponse = await fetchImpl(`${apiBase}/invoice`, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'x-api-key': nowpaymentsApiKey
-          },
-          body: JSON.stringify({
-            price_amount: checkoutTier.amount,
-            price_currency: 'eur',
-            order_id: orderId,
-            order_description: 'SkinPreview Studio Pro License',
-            ipn_callback_url: `${baseUrl}/api/webhooks/nowpayments`,
-            success_url: `${baseUrl}/?checkout=success&order_id=${encodeURIComponent(orderId)}`,
-            cancel_url: `${baseUrl}/?checkout=cancelled`
-          })
-        });
-      } catch (error) {
-        console.error('NOWPayments invoice request failed:', error);
-        throw new PaymentError(502, 'Could not start secure checkout. Please try again.');
-      }
-
-      if (!invoiceResponse?.ok) {
-        console.error(`NOWPayments invoice request returned status ${invoiceResponse?.status}.`);
-        throw new PaymentError(502, 'Could not start secure checkout. Please try again.');
-      }
-      let invoice;
-      try {
-        invoice = await invoiceResponse.json();
-      } catch (error) {
-        console.error('NOWPayments returned an invalid invoice response:', error);
-        throw new PaymentError(502, 'Could not start secure checkout. Please try again.');
-      }
-      const invoiceUrl = typeof invoice?.invoice_url === 'string'
-        ? invoice.invoice_url
-        : '';
-      try {
-        assertAbsoluteHttpUrl(invoiceUrl, 'NOWPayments returned an invalid invoice URL.');
-      } catch {
-        throw new PaymentError(502, 'Could not start secure checkout. Please try again.');
-      }
-
-      response.status(201).json({ invoiceUrl, orderId });
+      const data = encodePayseraData({
+        projectid: payseraProjectId,
+        orderid: orderId,
+        amount: Math.round(checkoutTier.amount * 100),
+        currency: 'EUR',
+        p_email: email,
+        accepturl: `${safeFrontendUrl}/payment/success?order_id=${encodeURIComponent(orderId)}`,
+        cancelurl: `${safeFrontendUrl}/payment/cancel`,
+        callbackurl: `${safeBackendUrl}/api/webhooks/paysera`,
+        version: '1.6',
+        test: String(payseraTestMode)
+      });
+      const sign = createPayseraSignature(data, payseraSignPassword);
+      response.status(201).json({
+        redirectUrl: `https://bank.paysera.com/pay/?data=${data}&sign=${sign}`,
+        orderId
+      });
     },
 
     getCheckoutStatus(request, response) {
@@ -388,94 +383,57 @@ export function createPaymentHandlers({
       });
     },
 
-    async nowPaymentsWebhook(request, response) {
-      if (!nowpaymentsIpnSecret) {
-        throw new PaymentError(503, 'NOWPayments webhooks are not configured.');
+    async payseraCallback(request, response) {
+      if (!payseraSignPassword) {
+        throw new PaymentError(503, 'Paysera callbacks are not configured.');
+      }
+      const data = callbackValue(request, 'data');
+      const signature = callbackValue(request, 'ss1');
+      if (!verifyPayseraSignature(data, signature, payseraSignPassword)) {
+        console.warn('Rejected Paysera callback with an invalid signature.');
+        throw new PaymentError(401, 'Invalid Paysera callback signature.');
       }
 
-      let payload;
-      try {
-        const rawBody = Buffer.isBuffer(request.body)
-          ? request.body.toString('utf8')
-          : typeof request.body === 'string'
-            ? request.body
-            : JSON.stringify(request.body);
-        payload = JSON.parse(rawBody);
-      } catch {
-        throw new PaymentError(400, 'Invalid NOWPayments webhook payload.');
-      }
-      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-        throw new PaymentError(400, 'Invalid NOWPayments webhook payload.');
-      }
-      if (!verifyNowPaymentsSignature(
-        payload,
-        request.headers?.['x-nowpayments-sig'],
-        nowpaymentsIpnSecret
-      )) {
-        console.warn('Rejected NOWPayments webhook with an invalid signature.');
-        throw new PaymentError(401, 'Invalid NOWPayments webhook signature.');
-      }
-
-      const orderId = typeof payload.order_id === 'string' ? payload.order_id : '';
-      let order;
-      try {
-        order = checkoutOrder(db, parseOrderId(orderId));
-      } catch {
-        console.warn(`Ignoring NOWPayments webhook for invalid order ID: ${orderId}`);
-        response.json({ received: true });
-        return;
-      }
+      const params = decodePayseraData(data);
+      const orderId = parseOrderId(params.get('orderid'));
+      const order = checkoutOrder(db, orderId);
       if (!order) {
-        console.warn(`Ignoring NOWPayments webhook for unknown order ID: ${orderId}`);
-        response.json({ received: true });
+        console.warn(`Ignoring Paysera callback for unknown order ID: ${orderId}`);
+        callbackOk(response);
         return;
       }
 
-      const providerStatus = typeof payload.payment_status === 'string'
-        ? payload.payment_status.toLowerCase()
-        : '';
-      const now = new Date().toISOString();
-      if (providerStatus !== 'finished') {
+      const providerStatus = params.get('status') || 'unknown';
+      if (providerStatus !== '1') {
         db.prepare(`
           UPDATE checkout_orders
           SET provider_status = ?, updated_at = ?
           WHERE order_id = ? AND status = 'pending'
-        `).run(providerStatus || 'unknown', now, orderId);
-        response.json({ received: true });
+        `).run(providerStatus, new Date().toISOString(), orderId);
+        callbackOk(response);
         return;
       }
 
-      const priceAmount = Number(payload.price_amount);
-      const payAmount = Number(payload.pay_amount);
-      const actuallyPaid = Number(payload.actually_paid);
-      const expectedCurrency = String(payload.price_currency).toLowerCase();
-      const amountMatches = Number.isFinite(priceAmount) &&
-        expectedCurrency === order.currency.toLowerCase() &&
-        priceAmount >= order.expected_amount_eur - 0.01 &&
-        Number.isFinite(payAmount) &&
-        payAmount > 0 &&
-        Number.isFinite(actuallyPaid) &&
-        actuallyPaid >= payAmount * 0.995;
-
-      if (!amountMatches) {
-        const mismatched = db.prepare(`
+      const amountCents = Number(params.get('amount'));
+      const currency = (params.get('currency') || '').toUpperCase();
+      const expectedAmountCents = Math.round(order.expected_amount_eur * 100);
+      if (!Number.isInteger(amountCents) ||
+          amountCents !== expectedAmountCents ||
+          currency !== order.currency.toUpperCase()) {
+        db.prepare(`
           UPDATE checkout_orders
           SET status = 'amount_mismatch',
-              provider_status = 'finished',
+              provider_status = '1',
               updated_at = ?
           WHERE order_id = ? AND status = 'pending'
-        `).run(now, orderId);
-        if (mismatched.changes === 1) {
-          console.warn(
-            `NOWPayments security alert: amount or currency mismatch for order ${orderId}`
-          );
-        }
-        response.json({ received: true });
+        `).run(new Date().toISOString(), orderId);
+        console.warn(`Paysera amount or currency mismatch for order ${orderId}`);
+        callbackOk(response);
         return;
       }
 
-      const fulfillment = fulfillFinishedPayment(db, payload);
-      if (!fulfillment.paymentConflict) {
+      const fulfillment = fulfillFinishedPayment(db, params);
+      if (!fulfillment.unknown && !fulfillment.paymentConflict) {
         await dispatchLicenseEmailWithLock({
           db,
           sendEmail,
@@ -483,7 +441,7 @@ export function createPaymentHandlers({
           ...(sleep ? { sleep } : {})
         });
       }
-      response.json({ received: true });
+      callbackOk(response);
     },
 
     async retryLicenseEmail(request, response) {

@@ -84,7 +84,7 @@ def create_key(days: int, note: str):
         conn.commit()
     print(f"Key:     {key}")
     print(f"Expires: {expires.strftime('%Y-%m-%d')} UTC ({days} days)")
-    print("Give this key to the customer. It activates itself on their first game launch.")
+    print("Give this key to the customer. It activates on their first private registry access.")
 
 
 def list_keys():

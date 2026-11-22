@@ -1,5 +1,5 @@
 {
-  "name": "skinpreview-studio-website",
+  "name": "nordicui-studio-website",
   "private": true,
   "workspaces": [
     "backend",

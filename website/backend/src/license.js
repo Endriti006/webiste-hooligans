@@ -1,11 +1,14 @@
 import { randomInt, createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { productConfig } from './productConfig.js';
 
-export const TIERS = Object.freeze({
-  '1m': Object.freeze({ days: 30, title: 'SkinPreview Studio Pro — 1 Month' }),
-  '6m': Object.freeze({ days: 180, title: 'SkinPreview Studio Pro — 6 Months' }),
-  '9m': Object.freeze({ days: 270, title: 'SkinPreview Studio Pro — 9 Months' }),
-  '12m': Object.freeze({ days: 365, title: 'SkinPreview Studio Pro — 1 Year' })
-});
+export const TIERS = Object.freeze(
+  Object.fromEntries(
+    productConfig.plans.map((plan) => [
+      plan.licenseTier,
+      Object.freeze({ days: plan.days, title: plan.title })
+    ])
+  )
+);
 
 const KEY_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 

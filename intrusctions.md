@@ -1,54 +1,48 @@
-Implement the NOWPayments migration for SkinPreview Studio (crypto invoice creation + HMAC-SHA512 IPN webhook fulfillment) while preserving existing database records and enforcing consistent state transitions, actual-paid verification, and concurrent email locking:
+# White-Label Storefront Refactor & Paysera Checkout Integration
 
-1. Database Schema & Unguessable Order IDs (`backend/src/database.js` & `backend/src/payments.js`):
-- Generate unguessable order IDs via `"ord_" + crypto.randomBytes(24).toString("hex")` (never embed customer emails or sequential IDs).
-- Create/migrate `checkout_orders` in SQLite with columns:
-  - `order_id TEXT PRIMARY KEY`
-  - `email TEXT NOT NULL`
-  - `tier TEXT NOT NULL`
-  - `expected_amount_eur REAL NOT NULL`
-  - `currency TEXT NOT NULL DEFAULT 'eur'`
-  - `status TEXT NOT NULL DEFAULT 'pending'` (`'pending' | 'finished' | 'amount_mismatch'`)
-  - `provider_status TEXT NOT NULL DEFAULT 'created'` (latest NOWPayments `payment_status`)
-  - `payment_id TEXT UNIQUE`
-  - `license_key TEXT`
-  - `email_status TEXT NOT NULL DEFAULT 'unsent'` (`'unsent' | 'sending' | 'sent' | 'failed'`)
-  - `email_locked_until INTEGER`
-  - `email_sent_at TEXT`
-  - `created_at TEXT NOT NULL`
-  - `updated_at TEXT NOT NULL`
-- Allow `"nowpayments"` as a valid payment provider in `payments` while preserving legacy rows via migration.
+We are refactoring this web application into a configurable, white-label digital storefront for **NordicUI Studio** (a digital store selling UI component kits, Figma/React dashboard templates, and developer design systems) and migrating our payment gateway to **Paysera Checkout**.
 
-2. Checkout Creation & Status Polling (`backend/src/server.js` & `backend/src/payments.js`):
-- `POST /api/checkout/nowpayments`: Validate `{ tier, email }`, insert the `"pending"` row in `checkout_orders`, call `POST ${NOWPAYMENTS_API_BASE}/invoice` (`price_amount`, `price_currency: "eur"`, `order_id`, `ipn_callback_url`, `success_url`, `cancel_url`), and return `{ invoiceUrl, orderId }`.
-- `GET /api/checkout/status?order_id=...`: Look up the exact `order_id` (return 404 if not found). Always return HTTP 200 with `{ status: order.status, providerStatus: order.provider_status, licenseKey: order.status === "finished" ? order.license_key : null }` so the frontend can show live status updates while `status === "pending"` and reveal `licenseKey` once `status === "finished"`.
+Please complete the following changes across `website/frontend` and `website/backend`:
 
-3. IPN Signature, Status Separation & Actual-Paid Verification (`POST /api/webhooks/nowpayments`):
-- Verify `x-nowpayments-sig` using `crypto.timingSafeEqual` over the lowercase hex HMAC-SHA512 digest (`process.env.NOWPAYMENTS_IPN_SECRET`) of the recursively key-sorted JSON payload. Return HTTP 401 if missing or invalid.
-- Look up `checkout_orders` by `payload.order_id` (return 200 if unknown to stop retries, logging a warning).
-- For any `payload.payment_status !== "finished"` (`"waiting"`, `"confirming"`, `"confirmed"`, `"sending"`, `"partially_paid"`, `"failed"`, `"expired"`, `"refunded"`): update `provider_status = payload.payment_status` and `updated_at` ONLY while `status = 'pending'`, leaving `status` as `'pending'`, and return HTTP 200 without issuing a license.
-- When `payload.payment_status === "finished"`:
-  - Verify `String(payload.price_currency).toLowerCase() === "eur"` and `Number(payload.price_amount) >= order.expected_amount_eur - 0.01`.
-  - Also verify actual crypto paid: `Number(payload.pay_amount) > 0` and `Number(payload.actually_paid) >= Number(payload.pay_amount) * 0.995`.
-  - If either amount check fails, atomically transition `status` from `'pending'` to `'amount_mismatch'` (`provider_status = 'finished'`), log an alert, and return HTTP 200 without issuing a license.
+## 1. Config-Driven Branding & Content (`storeConfig.js`)
+- Create a centralized configuration file `website/frontend/src/config/storeConfig.js` (and a matching `website/backend/src/productConfig.js`) that controls all visible brand text, product names, feature cards, FAQs, pricing labels, metadata, and email copy.
+- Support switching content profiles cleanly via an environment variable (`VITE_STORE_PROFILE` / `STORE_PROFILE`) so the storefront copy and product labels can be updated from one place without modifying payment or licensing logic.
+- Set the default profile (`ui_studio`) to **NordicUI Studio**:
+  - **HTML `<title>` & Meta Tags**: `NordicUI Studio — Production React & Figma UI Kits`
+  - **Hero Section**: Pitch production-ready React, Tailwind, and Figma dashboard templates and design systems for web developers.
+  - **Feature Cards**: Focus on responsive React/TypeScript components, dark/light theme tokens, Figma auto-layout files, and instant license key access to the private component registry.
+  - **Pricing Cards**: Keep our exact 4 existing tiers, durations, and prices, labeled as:
+    - `NordicUI Pro Access — 1 Month`
+    - `NordicUI Pro Access — 6 Months`
+    - `NordicUI Pro Access — 9 Months`
+    - `NordicUI Pro Access — 1 Year`
+  - **Global Scrub**: Remove all remaining references to legacy projects (`hooligan`, `bot`, `skin`, `skinpreview`, `game`, `macro`, `script`, `blender`, `3d`) across all frontend files, HTML metadata, comments, and backend email templates.
 
-4. Atomic Fulfillment & Concurrency-Safe Email Delivery (`backend/src/database.js` & `backend/src/payments.js`):
-- Inside a single SQLite `db.transaction(...)`:
-  - Atomically update `checkout_orders` setting `status = 'finished'`, `provider_status = 'finished'`, `payment_id = String(payload.payment_id)` WHERE `order_id = ? AND status = 'pending'`.
-  - If `changes === 0` (already `'finished'` or `'amount_mismatch'`), commit and exit cleanly without creating a duplicate license.
-  - Otherwise, generate the license key, insert the payment record (`provider: "nowpayments"`, `payment_id`, `order_id`, `amount`, `currency`), and update `license_key` on `checkout_orders` within that same transaction.
-- Concurrency-safe email dispatch (`dispatchLicenseEmailWithLock(orderId)`):
-  - Before sending, run an atomic SQLite `UPDATE checkout_orders SET email_status = 'sending', email_locked_until = ? WHERE order_id = ? AND status = 'finished' AND email_status IN ('unsent', 'failed') AND (email_locked_until IS NULL OR email_locked_until < ?)`.
-  - If `changes === 0` (another worker is actively sending or `email_status === 'sent'`), exit immediately so duplicate emails are never sent concurrently.
-  - Attempt email delivery with exponential backoff (3 attempts: immediate, 2s, 5s), refreshing `email_locked_until` before each attempt. On success, set `email_status = 'sent'`, `email_sent_at = now`, `email_locked_until = NULL`. On final failure, set `email_status = 'failed'`, `email_locked_until = NULL` so an admin retry endpoint can safely re-run `dispatchLicenseEmailWithLock(orderId)`.
+## 2. Paysera Compliance Footer & Legal Pages
+Paysera requires specific merchant and policy details visible before activating card payments. Add/update:
+- **Footer Merchant Info Block**: Display clean placeholders (loaded from `storeConfig.js`) for Company/Individual Business Name, Registration Number (ARBK), Registered Address, Support Email (`support@nordicui-studio.com`), and Support Phone, plus Visa/Mastercard/Paysera payment badges.
+- **Dedicated Legal Routes or Modals**:
+  - **Terms of Service**: Covers digital software/template license access, usage terms, and account rules.
+  - **Privacy Policy**: Explains collection of email and activation metadata strictly for digital license delivery and Paysera payment processing.
+  - **Refund & Delivery Policy**: Clearly states instant digital delivery via email upon payment confirmation and a clear 14-day refund request procedure via support email.
 
-5. Frontend & Tests:
-- Update `frontend/src/App.jsx` and `frontend/index.html` to remove AgentaOS markup, collect the customer's email before calling `POST /api/checkout/nowpayments`, redirect to `invoiceUrl`, and poll `/api/checkout/status?order_id=...` displaying `providerStatus` while `status === "pending"` and rendering `licenseKey` once `status === "finished"`.
-- Update `backend/test/payments.test.js` and `backend/test/database.test.js` to cover:
-  1. Unguessable `order_id` generation without PII.
-  2. Recursive sorted-key HMAC-SHA512 signature validation.
-  3. Intermediate statuses (`confirming`, `confirmed`, `partially_paid`) updating `providerStatus` while keeping `status === "pending"` and returning polling responses before fulfillment.
-  4. Rejection when `actually_paid < pay_amount * 0.995` or `price_amount < expected_amount_eur`.
-  5. Concurrent/duplicate `finished` webhooks issuing only ONE license key.
-  6. Concurrent `dispatchLicenseEmailWithLock` calls sending only ONE email, plus recovery when a transient failure transitions `'failed'` -> `'sent'`.
-- Run `npm test` and the frontend build to verify everything passes.
+## 3. Paysera Checkout Backend Integration (`website/backend/src/payments.js`)
+Replace the previous payment provider logic with **Paysera Checkout (WebToPay v1.6)** while keeping our existing database schema, order creation, and HWID license key generation intact:
+- **Env Variables**: `PAYSERA_PROJECT_ID`, `PAYSERA_SIGN_PASSWORD`, `PAYSERA_TEST_MODE` (`1` or `0`), `FRONTEND_URL`, and `BACKEND_URL`.
+- **Checkout Endpoint (`POST /api/checkout/create-session`)**:
+  - Save a pending order in the database first with our internal `orderid`.
+  - Build the Paysera query payload: `projectid`, `orderid`, `amount` (integer in cents, e.g., `5900` for €59.00), `currency: "EUR"`, `p_email`, `accepturl`, `cancelurl`, `callbackurl`, `version: "1.6"`, and `test`.
+  - Base64-encode the URL-encoded query string (replacing `/` with `_` and `+` with `-`) into `data`.
+  - Generate `sign = md5(data + PAYSERA_SIGN_PASSWORD)`.
+  - Return the redirect URL: `https://bank.paysera.com/pay/?data=${data}&sign=${sign}`.
+- **Callback Endpoint (`GET` and `POST /api/webhooks/paysera`)**:
+  - Read `data` and `ss1` from query/body.
+  - Verify `md5(data + PAYSERA_SIGN_PASSWORD) === ss1`.
+  - Decode `data`, confirm `status === "1"` and that the amount/currency match our pending order idempotently.
+  - Trigger our existing license key generator and send the license key email using the brand name from `productConfig.js`.
+  - Respond strictly with HTTP `200` and plain text body `OK` (required by Paysera).
+
+## 4. Frontend Checkout Flow & Verification
+- Wire the 4 pricing buttons to call `POST /api/checkout/create-session` and redirect the browser to the returned Paysera checkout URL.
+- Add clean `/payment/success` and `/payment/cancel` routes/views.
+- Search the codebase to verify zero leftover legacy strings remain and run `npm run build` to confirm a clean build.

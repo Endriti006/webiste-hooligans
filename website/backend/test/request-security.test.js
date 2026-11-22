@@ -45,7 +45,7 @@ test('Railway same-origin API and static asset requests are not blocked', async 
     server.close((error) => error ? reject(error) : resolve());
   }));
 
-  const host = 'skinpreview-studio-production.up.railway.app';
+  const host = 'nordicui-studio-production.up.railway.app';
   const headers = {
     host,
     origin: `https://${host}`,

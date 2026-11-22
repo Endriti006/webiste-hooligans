@@ -20,6 +20,7 @@ import { createApiOriginMiddleware } from './request-security.js';
 import { createPaymentHandlers, PaymentError } from './payments.js';
 import { createLicenseProxyHeaders } from './license-proxy.js';
 import { AdminError, createAdminHandlers } from './admin.js';
+import { productConfig } from './productConfig.js';
 
 const websiteRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 loadEnvironment({ path: resolve(websiteRoot, '.env') });
@@ -32,16 +33,20 @@ function requiredEnvironment(name) {
   return value;
 }
 
-const nowpaymentsApiKey = process.env.NOWPAYMENTS_API_KEY?.trim() || '';
-const nowpaymentsIpnSecret = process.env.NOWPAYMENTS_IPN_SECRET?.trim() || '';
-const nowpaymentsApiBase = (
-  process.env.NOWPAYMENTS_API_BASE?.trim() || 'https://api.nowpayments.io/v1'
-).replace(/\/+$/, '');
+const payseraProjectId = process.env.PAYSERA_PROJECT_ID?.trim() || '';
+const payseraSignPassword = process.env.PAYSERA_SIGN_PASSWORD?.trim() || '';
+const payseraTestMode = process.env.PAYSERA_TEST_MODE?.trim() || '0';
 const jwtSecret = requiredEnvironment('JWT_SECRET');
 const databasePath = requiredEnvironment('LICENSE_DB_PATH');
 const appUrl = (process.env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
 const publicBaseUrl = (
   process.env.PUBLIC_BASE_URL?.trim() || appUrl
+).replace(/\/+$/, '');
+const frontendUrl = (
+  process.env.FRONTEND_URL?.trim() || appUrl
+).replace(/\/+$/, '');
+const backendUrl = (
+  process.env.BACKEND_URL?.trim() || publicBaseUrl
 ).replace(/\/+$/, '');
 const port = Number(process.env.PORT || 3000);
 const trustProxy = Number(process.env.TRUST_PROXY || 1);
@@ -56,14 +61,18 @@ if (!Number.isInteger(trustProxy) || trustProxy < 0) {
   throw new Error('TRUST_PROXY must be a non-negative integer');
 }
 for (const [name, value] of [
-  ['NOWPAYMENTS_API_BASE', nowpaymentsApiBase],
-  ['PUBLIC_BASE_URL', publicBaseUrl]
+  ['PUBLIC_BASE_URL', publicBaseUrl],
+  ['FRONTEND_URL', frontendUrl],
+  ['BACKEND_URL', backendUrl]
 ]) {
   let configuredUrl;
   try {
     configuredUrl = new URL(value);
   } catch {
     throw new Error(`${name} must be an absolute HTTP or HTTPS URL`);
+  }
+  if (!['0', '1'].includes(payseraTestMode)) {
+    throw new Error('PAYSERA_TEST_MODE must be 0 or 1');
   }
   if (!['http:', 'https:'].includes(configuredUrl.protocol)) {
     throw new Error(`${name} must be an absolute HTTP or HTTPS URL`);
@@ -75,15 +84,16 @@ void sendEmail.verify();
 const paymentHandlers = createPaymentHandlers({
   db,
   sendEmail,
-  nowpaymentsApiKey,
-  nowpaymentsIpnSecret,
-  nowpaymentsApiBase,
-  publicBaseUrl
+  payseraProjectId,
+  payseraSignPassword,
+  payseraTestMode,
+  frontendUrl,
+  backendUrl
 });
 const limiter = new InMemoryRateLimiter();
 const adminHandlers = createAdminHandlers({ db, limiter });
 const app = express();
-const sessionCookieName = 'skinpreview_session';
+const sessionCookieName = productConfig.sessionCookieName;
 const sessionOptions = {
   httpOnly: true,
   secure: process.env.NODE_ENV === 'production',
@@ -108,7 +118,7 @@ if (existsSync(frontendBuild)) {
   app.use(express.static(frontendBuild));
 }
 app.use(createApiOriginMiddleware({
-  allowedOrigins: [appUrl, publicBaseUrl, process.env.FRONTEND_URL].filter(Boolean),
+  allowedOrigins: [appUrl, publicBaseUrl, frontendUrl, backendUrl].filter(Boolean),
   railwayPublicDomain: process.env.RAILWAY_PUBLIC_DOMAIN
 }));
 
@@ -147,8 +157,8 @@ function authorize(request, response, next) {
 
   try {
     const payload = jwt.verify(token, jwtSecret, {
-      issuer: 'skinpreview-studio-website',
-      audience: 'skinpreview-studio-account'
+      issuer: productConfig.jwtIssuer,
+      audience: productConfig.jwtAudience
     });
     if (typeof payload.email !== 'string') {
       throw new Error('Session does not contain an email');
@@ -238,11 +248,17 @@ function proxyLicenseRequest(request, response) {
   request.pipe(upstream);
 }
 
+app.get(
+  '/api/webhooks/paysera',
+  rateLimitByIp('paysera-webhook', 120, 60 * 1000),
+  asyncHandler(paymentHandlers.payseraCallback)
+);
 app.post(
-  '/api/webhooks/nowpayments',
-  rateLimitByIp('nowpayments-webhook', 120, 60 * 1000),
-  express.raw({ type: 'application/json', limit: '256kb' }),
-  asyncHandler(paymentHandlers.nowPaymentsWebhook)
+  '/api/webhooks/paysera',
+  rateLimitByIp('paysera-webhook', 120, 60 * 1000),
+  express.urlencoded({ extended: false, limit: '64kb' }),
+  express.json({ limit: '64kb' }),
+  asyncHandler(paymentHandlers.payseraCallback)
 );
 
 app.get('/api/health', (request, response) => {
@@ -261,13 +277,13 @@ app.use(express.json({ limit: '8kb' }));
 app.use(cookieParser());
 
 app.post(
-  '/api/checkout/nowpayments',
-  rateLimitByIp('nowpayments-checkout', 20, 60 * 1000),
-  asyncHandler(paymentHandlers.createNowPaymentsCheckout)
+  '/api/checkout/create-session',
+  rateLimitByIp('paysera-checkout', 20, 60 * 1000),
+  asyncHandler(paymentHandlers.createCheckoutSession)
 );
 app.get(
   '/api/checkout/status',
-  rateLimitByIp('nowpayments-checkout-status', 60, 60 * 1000),
+  rateLimitByIp('paysera-checkout-status', 60, 60 * 1000),
   paymentHandlers.getCheckoutStatus
 );
 app.post(
@@ -337,7 +353,7 @@ app.post('/api/account/request-login', asyncHandler(async (request, response) =>
   }
 
   response.status(202).json({
-    message: 'If this email has a SkinPreview Studio Pro License, a sign-in code will arrive shortly.'
+    message: `If this email has ${productConfig.productName}, a sign-in code will arrive shortly.`
   });
 }));
 
@@ -379,8 +395,8 @@ app.post('/api/account/login', asyncHandler(async (request, response) => {
   db.prepare('DELETE FROM login_codes WHERE email = ?').run(email);
   const token = jwt.sign({ email }, jwtSecret, {
     expiresIn: '1h',
-    issuer: 'skinpreview-studio-website',
-    audience: 'skinpreview-studio-account'
+    issuer: productConfig.jwtIssuer,
+    audience: productConfig.jwtAudience
   });
   response.cookie(sessionCookieName, token, sessionOptions);
   response.json({ email });
@@ -499,5 +515,5 @@ app.use((error, request, response, next) => {
 });
 
 app.listen(port, () => {
-  console.log(`SkinPreview Studio website backend listening on port ${port}`);
+  console.log(`${productConfig.brandName} website backend listening on port ${port}`);
 });
