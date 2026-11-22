@@ -5,7 +5,7 @@ const plans = [
   { id: '1m', days: '1 Month', title: 'SkinPreview Studio Pro — 1 Month', price: '€59', detail: 'One month of access' },
   { id: '6m', days: '6 Months', title: 'SkinPreview Studio Pro — 6 Months', price: '€295', detail: 'Six months of access' },
   { id: '9m', days: '9 Months', title: 'SkinPreview Studio Pro — 9 Months', price: '€413', detail: 'Nine months of access' },
-  { id: '12m', days: '1 Year', title: 'SkinPreview Studio Pro — 1 Year', price: '€531', detail: 'Best for long-term use' }
+  { id: '1y', days: '1 Year', title: 'SkinPreview Studio Pro — 1 Year', price: '€531', detail: 'Best for long-term use' }
 ];
 
 const supportEmail = 'support@skinpreviewstudio.com';
@@ -89,30 +89,27 @@ function Footer() {
 }
 
 function LandingPage() {
-  const [paymentConfig, setPaymentConfig] = useState(null);
   const [checkoutError, setCheckoutError] = useState('');
-
-  useEffect(() => {
-    let active = true;
-    api('/api/payment-config')
-      .then((config) => { if (active) setPaymentConfig(config); })
-      .catch((error) => { console.error('Could not load AgentaOS checkout configuration:', error); });
-    return () => { active = false; };
-  }, []);
+  const [checkoutPending, setCheckoutPending] = useState(false);
 
   async function buyPlan(tier) {
-    if (!paymentConfig?.agentaosCheckoutUrl) {
-      setCheckoutError('AgentaOS checkout is not configured. Please check back soon.');
+    if (checkoutPending) return;
+    const email = window.prompt('Enter the email address where we should deliver your license key:')?.trim();
+    if (!email) {
       return;
     }
     setCheckoutError('');
+    setCheckoutPending(true);
     try {
-      const checkoutUrl = new URL(paymentConfig.agentaosCheckoutUrl);
-      checkoutUrl.searchParams.set('tier', tier);
-      window.location.assign(checkoutUrl.href);
+      const checkout = await api('/api/checkout/nowpayments', {
+        method: 'POST',
+        body: JSON.stringify({ tier, email })
+      });
+      window.location.href = checkout.invoiceUrl;
     } catch (error) {
-      console.error('Could not open AgentaOS checkout:', error);
-      setCheckoutError('AgentaOS checkout could not be opened. Please try again.');
+      console.error('Could not open NOWPayments checkout:', error);
+      setCheckoutError(error.message || 'NOWPayments checkout could not be opened. Please try again.');
+      setCheckoutPending(false);
     }
   }
 
@@ -126,7 +123,7 @@ function LandingPage() {
 
         <section className="plan-grid" aria-label="License plans">
           {plans.map((plan, index) => {
-            const highlighted = plan.id === '12m';
+            const highlighted = plan.id === '1y';
             return (
               <article className={`plan-card ${highlighted ? 'plan-featured' : ''}`} key={plan.id}>
                 {highlighted && <span className="plan-ribbon">BEST VALUE</span>}
@@ -138,8 +135,9 @@ function LandingPage() {
                 <button
                   className={highlighted ? 'button button-primary button-full' : 'button button-outline button-full'}
                   onClick={() => buyPlan(plan.id)}
+                  disabled={checkoutPending}
                 >
-                  Get started
+                  {checkoutPending ? 'Opening checkout…' : 'Get started'}
                 </button>
                 <div className="plan-divider" />
                 <h3 className="included-heading">Included with every license</h3>
@@ -152,7 +150,7 @@ function LandingPage() {
             );
           })}
         </section>
-        <p className="price-note">One-time payment. Secure checkout handled by AgentaOS in your local currency.</p>
+        <p className="price-note">Pay with crypto via NOWPayments. Your license key is generated automatically after confirmation.</p>
         {checkoutError && <p className="form-error" role="alert">{checkoutError}</p>}
         <p className="payment-note">Your SkinPreview Studio Pro License key appears after payment confirmation and is also emailed to you.</p>
       </main>
@@ -161,7 +159,7 @@ function LandingPage() {
         <div className="page-wrap">
           <div className="section-heading">
             <div><div className="eyebrow">CREATOR TOOLKIT</div><h2>Built for real-time workflows.</h2></div>
-            <p>Complete your purchase using AgentaOS secure checkout. Payment details stay with your chosen provider.</p>
+            <p>Complete your purchase using NOWPayments secure crypto checkout. Payment details stay with your chosen provider.</p>
           </div>
           <div className="steps-grid">
             {productFeatures.map((feature, index) => (
@@ -193,22 +191,20 @@ function FeatureCheck() {
 function SuccessPage() {
   const [searchParams] = useSearchParams();
   const [checkout, setCheckout] = useState(null);
+  const [checkoutStatus, setCheckoutStatus] = useState(null);
   const [error, setError] = useState('');
   const [copyMessage, setCopyMessage] = useState('');
   const [pollingStopped, setPollingStopped] = useState(false);
   const [manualRefreshing, setManualRefreshing] = useState(false);
   const [refreshCooldownSeconds, setRefreshCooldownSeconds] = useState(0);
-  const transactionId = searchParams.get('transactionId')
-    || searchParams.get('transaction_id')
-    || searchParams.get('token');
-  const validTransactionId = transactionId && /^[A-Za-z0-9_-]{1,128}$/.test(transactionId)
-    ? transactionId
+  const orderId = searchParams.get('order_id');
+  const validOrderId = orderId && /^ord_[a-f0-9]{48}$/.test(orderId)
+    ? orderId
     : null;
-  const provider = 'agentaos';
-  const providerTransactionIdValid = Boolean(validTransactionId);
+  const providerOrderIdValid = Boolean(validOrderId);
 
   useEffect(() => {
-    if (!providerTransactionIdValid) return undefined;
+    if (!providerOrderIdValid) return undefined;
     let active = true;
     let timeout;
     const startedAt = Date.now();
@@ -225,11 +221,16 @@ function SuccessPage() {
       let nextDelayMs = elapsedMs < 15_000 ? 3_000 : 5_000;
       try {
         const result = await api(
-          `/api/checkout-status?provider=${provider}&transactionId=${encodeURIComponent(validTransactionId)}`
+          `/api/checkout/status?order_id=${encodeURIComponent(validOrderId)}`
         );
         if (!active) return;
         setError('');
-        if (result.status === 'completed') {
+        setCheckoutStatus(result);
+        if (result.status === 'amount_mismatch') {
+          setError('The provider reported an amount that does not match this checkout. Contact support with your order ID.');
+          return;
+        }
+        if (result.status === 'finished' && result.licenseKey) {
           setCheckout(result);
           return;
         }
@@ -261,7 +262,7 @@ function SuccessPage() {
       active = false;
       window.clearTimeout(timeout);
     };
-  }, [providerTransactionIdValid, provider, validTransactionId]);
+  }, [providerOrderIdValid, validOrderId]);
 
   useEffect(() => {
     if (refreshCooldownSeconds <= 0) return undefined;
@@ -273,13 +274,18 @@ function SuccessPage() {
   }, [refreshCooldownSeconds]);
 
   async function refreshStatus() {
-    if (!providerTransactionIdValid || manualRefreshing || refreshCooldownSeconds > 0) return;
+    if (!providerOrderIdValid || manualRefreshing || refreshCooldownSeconds > 0) return;
     setManualRefreshing(true);
     try {
       const result = await api(
-        `/api/checkout-status?provider=${provider}&transactionId=${encodeURIComponent(validTransactionId)}`
+        `/api/checkout/status?order_id=${encodeURIComponent(validOrderId)}`
       );
-      if (result.status === 'completed') {
+      setCheckoutStatus(result);
+      if (result.status === 'amount_mismatch') {
+        setError('The provider reported an amount that does not match this checkout. Contact support with your order ID.');
+        return;
+      }
+      if (result.status === 'finished' && result.licenseKey) {
         setCheckout(result);
         setError('');
       } else {
@@ -313,9 +319,14 @@ function SuccessPage() {
       <h1>{checkout ? 'Your license is ready.' : 'Confirming your payment…'}</h1>
       <p className="muted">
         {checkout
-          ? `License details for ${checkout.emailMasked}.`
+          ? 'Your license key is ready below and will be delivered to your checkout email.'
           : 'We are waiting for the payment provider to confirm your purchase. This page checks automatically.'}
       </p>
+      {!checkout && checkoutStatus && (
+        <p className="payment-note" role="status">
+          Current payment status: <strong>{checkoutStatus.providerStatus}</strong>.
+        </p>
+      )}
       {checkout && (
         <section className="success-onboarding" aria-label="License activation">
           <ol>
@@ -327,9 +338,7 @@ function SuccessPage() {
                 <button className="button button-outline" onClick={copyKey}>Copy Key</button>
                 {copyMessage && <p className="onboarding-message" role="status">{copyMessage}</p>}
                 <p className="form-hint">
-                  Expires {formatDate(checkout.expiresAt)}. {checkout.emailSent
-                    ? 'A copy was also sent to your checkout email.'
-                    : 'Email delivery is pending or unavailable; your key is safely stored in your account.'}
+                  A copy is also delivered to your checkout email. Your key is stored safely in your account.
                 </p>
               </div>
             </li>
@@ -350,13 +359,13 @@ function SuccessPage() {
           </ol>
         </section>
       )}
-      {!checkout && !providerTransactionIdValid && (
+      {!checkout && !providerOrderIdValid && (
         <p className="form-hint" role="status">
-          Payment completed. We&apos;re finalizing your license. If the key does not appear shortly, check your email or sign in to your account.
+          Payment completed. We&apos;re finalizing your license. Your key will arrive by email as soon as blockchain confirmation finishes.
         </p>
       )}
       {error && <p className={error.includes('temporarily limited') ? 'form-hint' : 'form-error'} role={error.includes('temporarily limited') ? 'status' : 'alert'}>{error}</p>}
-      {pollingStopped && !checkout && providerTransactionIdValid && (
+      {pollingStopped && !checkout && providerOrderIdValid && (
         <div className="status-refresh">
           <p className="form-hint">We couldn&apos;t confirm the license automatically. You can check again manually.</p>
           <button
@@ -377,6 +386,13 @@ function SuccessPage() {
       </div>
     </main>
   );
+}
+
+function HomePage() {
+  const [searchParams] = useSearchParams();
+  return searchParams.get('checkout') === 'success' && searchParams.get('order_id')
+    ? <SuccessPage />
+    : <LandingPage />;
 }
 
 function AdminTestPage() {
@@ -859,7 +875,7 @@ const legalPolicies = {
       ['The service', 'A purchase provides a time-limited SkinPreview Studio Pro License for SkinPreview Studio, a standalone 3D asset and texture preview utility for digital creators. Each license is a one-time purchase and does not renew automatically. A license is intended for one device; an account holder can clear its hardware binding once every 24 hours.'],
       ['Delivery and activation', 'After the payment provider confirms a purchase, a license key is stored with the account and displayed on the checkout confirmation page when available. A copy is also sent to the email address used at checkout. Enter the key in SkinPreview Studio to activate the license on one device.'],
       ['Acceptable use', 'You are responsible for protecting your license key and using SkinPreview Studio and any third-party services lawfully. These terms do not limit consumer rights that cannot legally be excluded.'],
-      ['Payments and availability', 'Payments are processed through AgentaOS checkout. Its checkout, privacy, and payment terms also apply to the parts of your transaction it handles. We may update or maintain the website and software; these terms do not limit consumer rights that cannot legally be excluded.'],
+      ['Payments and availability', 'Payments are processed through NOWPayments. Its checkout, privacy, and payment terms also apply to the parts of your transaction it handles. We may update or maintain the website and software; these terms do not limit consumer rights that cannot legally be excluded.'],
       ['Questions', 'For purchase or account questions, contact SkinPreview Studio Pro Support at support@skinpreviewstudio.com. Include your purchase email and transaction reference.']
     ]
   },
@@ -870,7 +886,7 @@ const legalPolicies = {
       ['Who is responsible', 'SkinPreview Studio is responsible for handling the personal information described in this policy. For privacy questions or requests, email support@skinpreviewstudio.com.'],
       ['Information we handle', 'For license activation and support, we process the checkout email address and the hardware identifier (HWID) used to bind a license to a PC. We also retain the license key, purchase provider and transaction reference, license status and expiry, and account sign-in code hashes needed to deliver purchases and operate account features. The website may process limited request metadata for security. We do not receive or store full payment-card details.'],
       ['How information is used', 'We use this information to confirm purchases, deliver and validate licenses, provide account access, send sign-in and license emails, support the once-per-24-hour hardware reset, and protect the service.'],
-      ['Service providers', 'AgentaOS processes payment details for checkout. Transactional email is delivered through our configured email provider. These providers handle information under their own terms and privacy policies.'],
+      ['Service providers', 'NOWPayments processes payment details for checkout. Transactional email is delivered through our configured email provider. These providers handle information under their own terms and privacy policies.'],
       ['Storage and security', 'License, transaction-reference, and account records are retained as needed to operate the purchased service and provide support. We use access controls and security measures intended to protect these records, but no internet service can guarantee absolute security.'],
       ['Your choices', 'You may use your account to review license status and expiry or request an eligible hardware reset. For privacy questions or requests, email support@skinpreviewstudio.com.'],
     ]
@@ -883,7 +899,7 @@ const legalPolicies = {
       ['14-day right to cancel', 'If you are a consumer, you may cancel your purchase within 14 days from the day the contract is concluded, without giving a reason, subject to applicable law. To exercise this right, send us a clear statement before the cancellation period expires.'],
       ['Digital content', 'If you expressly request that digital content be supplied during the 14-day cancellation period, your cancellation right may end once supply begins only where applicable law permits and after you have given the required express consent and acknowledged that consequence. No general activation rule removes statutory cancellation rights.'],
       ['How to request a refund', 'Email SkinPreview Studio Pro Support at support@skinpreviewstudio.com with your purchase email and transaction reference. We will assist with the applicable payment-provider refund process.'],
-      ['Consumer rights', 'Nothing in this policy limits mandatory consumer rights. AgentaOS checkout terms may also apply to the payment-provider process.']
+      ['Consumer rights', 'Nothing in this policy limits mandatory consumer rights. NOWPayments checkout terms may also apply to the payment-provider process.']
     ]
   }
 };
@@ -920,7 +936,7 @@ export default function App() {
       <Routes>
         <Route path="/admin" element={<AdminPage />} />
         <Route path="/admin/*" element={<AdminPage />} />
-        <Route path="/" element={<LandingPage />} />
+        <Route path="/" element={<HomePage />} />
         <Route path="/welcome" element={<SuccessPage />} />
         <Route path="/success" element={<SuccessPage />} />
         <Route path="/admin-test" element={<AdminTestPage />} />

@@ -32,11 +32,17 @@ function requiredEnvironment(name) {
   return value;
 }
 
-const agentaosWebhookSecret = process.env.AGENTAOS_WEBHOOK_SECRET?.trim() || '';
-const agentaosCheckoutUrl = process.env.AGENTAOS_CHECKOUT_URL?.trim() || '';
+const nowpaymentsApiKey = process.env.NOWPAYMENTS_API_KEY?.trim() || '';
+const nowpaymentsIpnSecret = process.env.NOWPAYMENTS_IPN_SECRET?.trim() || '';
+const nowpaymentsApiBase = (
+  process.env.NOWPAYMENTS_API_BASE?.trim() || 'https://api.nowpayments.io/v1'
+).replace(/\/+$/, '');
 const jwtSecret = requiredEnvironment('JWT_SECRET');
 const databasePath = requiredEnvironment('LICENSE_DB_PATH');
 const appUrl = (process.env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
+const publicBaseUrl = (
+  process.env.PUBLIC_BASE_URL?.trim() || appUrl
+).replace(/\/+$/, '');
 const port = Number(process.env.PORT || 3000);
 const trustProxy = Number(process.env.TRUST_PROXY || 1);
 
@@ -49,15 +55,18 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 if (!Number.isInteger(trustProxy) || trustProxy < 0) {
   throw new Error('TRUST_PROXY must be a non-negative integer');
 }
-if (agentaosCheckoutUrl) {
-  let checkoutUrl;
+for (const [name, value] of [
+  ['NOWPAYMENTS_API_BASE', nowpaymentsApiBase],
+  ['PUBLIC_BASE_URL', publicBaseUrl]
+]) {
+  let configuredUrl;
   try {
-    checkoutUrl = new URL(agentaosCheckoutUrl);
+    configuredUrl = new URL(value);
   } catch {
-    throw new Error('AGENTAOS_CHECKOUT_URL must be an absolute HTTP or HTTPS URL');
+    throw new Error(`${name} must be an absolute HTTP or HTTPS URL`);
   }
-  if (!['http:', 'https:'].includes(checkoutUrl.protocol)) {
-    throw new Error('AGENTAOS_CHECKOUT_URL must be an absolute HTTP or HTTPS URL');
+  if (!['http:', 'https:'].includes(configuredUrl.protocol)) {
+    throw new Error(`${name} must be an absolute HTTP or HTTPS URL`);
   }
 }
 const db = openLicenseDatabase(resolve(websiteRoot, databasePath));
@@ -66,8 +75,10 @@ void sendEmail.verify();
 const paymentHandlers = createPaymentHandlers({
   db,
   sendEmail,
-  agentaosWebhookSecret,
-  agentaosCheckoutUrl
+  nowpaymentsApiKey,
+  nowpaymentsIpnSecret,
+  nowpaymentsApiBase,
+  publicBaseUrl
 });
 const limiter = new InMemoryRateLimiter();
 const adminHandlers = createAdminHandlers({ db, limiter });
@@ -97,7 +108,7 @@ if (existsSync(frontendBuild)) {
   app.use(express.static(frontendBuild));
 }
 app.use(createApiOriginMiddleware({
-  allowedOrigins: [appUrl, process.env.FRONTEND_URL].filter(Boolean),
+  allowedOrigins: [appUrl, publicBaseUrl, process.env.FRONTEND_URL].filter(Boolean),
   railwayPublicDomain: process.env.RAILWAY_PUBLIC_DOMAIN
 }));
 
@@ -125,26 +136,6 @@ function rateLimitByIp(scope, maximum, windowMs) {
     }
     next();
   };
-}
-
-function attachAccountIfPresent(request, response, next) {
-  const token = request.cookies?.[sessionCookieName];
-  if (!token) {
-    next();
-    return;
-  }
-  try {
-    const payload = jwt.verify(token, jwtSecret, {
-      issuer: 'skinpreview-studio-website',
-      audience: 'skinpreview-studio-account'
-    });
-    if (typeof payload.email === 'string') {
-      request.account = { email: payload.email };
-    }
-  } catch {
-    response.clearCookie(sessionCookieName, sessionOptions);
-  }
-  next();
 }
 
 function authorize(request, response, next) {
@@ -248,10 +239,10 @@ function proxyLicenseRequest(request, response) {
 }
 
 app.post(
-  '/api/webhooks/agentaos',
-  rateLimitByIp('agentaos-webhook', 120, 60 * 1000),
+  '/api/webhooks/nowpayments',
+  rateLimitByIp('nowpayments-webhook', 120, 60 * 1000),
   express.raw({ type: 'application/json', limit: '256kb' }),
-  asyncHandler(paymentHandlers.agentaosWebhook)
+  asyncHandler(paymentHandlers.nowPaymentsWebhook)
 );
 
 app.get('/api/health', (request, response) => {
@@ -269,7 +260,16 @@ app.use((request, response, next) => {
 app.use(express.json({ limit: '8kb' }));
 app.use(cookieParser());
 
-app.get('/api/payment-config', paymentHandlers.getPaymentConfig);
+app.post(
+  '/api/checkout/nowpayments',
+  rateLimitByIp('nowpayments-checkout', 20, 60 * 1000),
+  asyncHandler(paymentHandlers.createNowPaymentsCheckout)
+);
+app.get(
+  '/api/checkout/status',
+  rateLimitByIp('nowpayments-checkout-status', 60, 60 * 1000),
+  paymentHandlers.getCheckoutStatus
+);
 app.post(
   '/api/admin/create-test-key',
   createAdminTestKeyHandler({ db, limiter })
@@ -284,6 +284,11 @@ app.post('/api/admin/licenses', adminHandlers.authorize, (request, response, nex
 });
 app.get('/api/admin/licenses', adminHandlers.authorize, adminHandlers.listLicenses);
 app.post(
+  '/api/admin/checkout-orders/:orderId/retry-email',
+  adminHandlers.authorize,
+  asyncHandler(paymentHandlers.retryLicenseEmail)
+);
+app.post(
   '/api/admin/licenses/:key/reset-hwid',
   adminHandlers.authorize,
   (request, response, next) => {
@@ -294,25 +299,6 @@ app.post(
     }
   }
 );
-app.get('/api/checkout-status', attachAccountIfPresent, (request, response, next) => {
-  const limits = checkLimits(
-    limiter,
-    'checkout-status',
-    request.ip || request.socket.remoteAddress || 'unknown',
-    request.query?.transactionId || 'invalid',
-    { ipMax: 60, emailMax: 60, windowMs: 60 * 1000 }
-  );
-  if (!limits.allowed) {
-    response.set('Retry-After', String(limits.retryAfterSeconds));
-    response.status(429).json({ error: 'Too many status checks. Please try again shortly.' });
-    return;
-  }
-  try {
-    paymentHandlers.getCheckoutStatus(request, response).catch(next);
-  } catch (error) {
-    next(error);
-  }
-});
 app.post('/api/account/request-login', asyncHandler(async (request, response) => {
   const email = normalizeEmail(request.body?.email);
   const normalizedForLimit = email || 'invalid-address';

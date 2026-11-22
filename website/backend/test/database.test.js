@@ -102,12 +102,25 @@ test('database migration adds payment metadata once without replacing the shared
   secondOpen.prepare(`
     INSERT INTO processed_payments (
       payment_provider, provider_event_id, license_key, email, created_at
-    ) VALUES ('agentaos', 'new-payment', 'ABCDE-FGHIJ-KLMNO-PQRST', 'owner@example.com', '2026-01-02T00:00:00.000Z')
+    ) VALUES ('nowpayments', 'new-payment', 'ABCDE-FGHIJ-KLMNO-PQRST', 'owner@example.com', '2026-01-02T00:00:00.000Z')
   `).run();
   assert.equal(
     secondOpen.prepare('SELECT payment_provider FROM processed_payments WHERE provider_event_id = ?')
       .get('new-payment').payment_provider,
-    'agentaos'
+    'nowpayments'
+  );
+  const checkoutColumns = Object.fromEntries(
+    secondOpen.pragma('table_info(checkout_orders)').map((column) => [column.name, column])
+  );
+  assert.deepEqual(Object.keys(checkoutColumns), [
+    'order_id', 'email', 'tier', 'expected_amount_eur', 'currency', 'status',
+    'provider_status', 'payment_id', 'license_key', 'email_status',
+    'email_locked_until', 'email_sent_at', 'created_at', 'updated_at'
+  ]);
+  assert.equal(checkoutColumns.order_id.pk, 1);
+  assert.equal(
+    secondOpen.prepare("SELECT sql FROM sqlite_master WHERE name = 'processed_payments'").get().sql.includes('payment_provider TEXT NOT NULL CHECK'),
+    false
   );
   assert.equal(
     secondOpen.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'licenses'").get().name,
