@@ -1,4 +1,3 @@
-Ini, TOML
 [build]
   base = "website/frontend"
   command = "npm run build"
