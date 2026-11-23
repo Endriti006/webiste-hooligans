@@ -1,3 +1,4 @@
+Ini, TOML
 [build]
   base = "website/frontend"
   command = "npm run build"
@@ -5,6 +6,12 @@
 
 [build.environment]
   NODE_VERSION = "24"
+
+[[redirects]]
+  from = "/api/*"
+  to = "https://nordicui-api.up.railway.app/api/:splat"
+  status = 200
+  force = true
 
 [[redirects]]
   from = "/*"
