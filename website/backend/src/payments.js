@@ -1,10 +1,17 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { addDays, generateLicenseKey, normalizeEmail, TIERS } from './license.js';
 import { licenseEmail } from './email.js';
 import { productConfig } from './productConfig.js';
 
 const EMAIL_LOCK_DURATION_MS = 2 * 60 * 1000;
 const EMAIL_RETRY_DELAYS_MS = [0, 2_000, 5_000];
+const TOKEN_REFRESH_MARGIN_MS = 60 * 1000;
+const PAYSERA_TOKEN_URL =
+  'https://api.paysera.com/auth/realms/Paysera/protocol/openid-connect/token';
+const PAYSERA_ORDER_URL =
+  'https://api.paysera.com/merchant-order/integration/v1/orders';
+const PAYSERA_PAYMENT_LINK_URL =
+  'https://api.paysera.com/checkout-payment-link/integration/v1/payment-links';
 
 export const CHECKOUT_TIERS = Object.freeze(
   Object.fromEntries(
@@ -26,49 +33,119 @@ export class PaymentError extends Error {
   }
 }
 
-export function encodePayseraData(payload) {
-  const query = new URLSearchParams();
-  for (const [name, value] of Object.entries(payload)) {
-    query.set(name, String(value));
+async function readResponseBody(response) {
+  if (typeof response.text === 'function') {
+    return response.text();
   }
-  return Buffer.from(query.toString(), 'utf8')
-    .toString('base64')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_');
+  if (typeof response.json === 'function') {
+    return JSON.stringify(await response.json());
+  }
+  return '';
 }
 
-export function decodePayseraData(data) {
-  if (typeof data !== 'string' || !data) {
-    throw new PaymentError(400, 'Paysera callback is missing payment data.');
-  }
-
-  const standardBase64 = data.replace(/-/g, '+').replace(/_/g, '/');
-  const padding = (4 - (standardBase64.length % 4)) % 4;
-  let decoded;
+async function payseraRequest(fetchImpl, url, options, operation) {
+  let response;
   try {
-    decoded = Buffer.from(`${standardBase64}${'='.repeat(padding)}`, 'base64')
-      .toString('utf8');
+    response = await fetchImpl(url, options);
+  } catch (error) {
+    console.error(
+      `[Paysera] ${operation} request failed:`,
+      error instanceof Error ? error.message : 'Unknown network error'
+    );
+    throw new PaymentError(502, 'Could not start secure checkout. Please try again.');
+  }
+
+  const responseBody = await readResponseBody(response);
+  if (!response.ok) {
+    console.error(
+      `[Paysera] ${operation} failed with HTTP ${response.status}: ${responseBody}`
+    );
+    throw new PaymentError(502, 'Paysera rejected the checkout request.');
+  }
+
+  try {
+    return responseBody ? JSON.parse(responseBody) : {};
   } catch {
-    throw new PaymentError(400, 'Paysera callback contains invalid payment data.');
+    console.error(
+      `[Paysera] ${operation} returned invalid JSON with HTTP ${response.status}: ${responseBody}`
+    );
+    throw new PaymentError(502, 'Paysera returned an invalid checkout response.');
   }
-  if (!decoded || /�/.test(decoded)) {
-    throw new PaymentError(400, 'Paysera callback contains invalid payment data.');
-  }
-  return new URLSearchParams(decoded);
 }
 
-export function createPayseraSignature(data, password) {
-  return createHash('md5').update(`${data}${password}`).digest('hex');
+export function createPayseraAccessTokenProvider({
+  clientId = process.env.PAYSERA_CLIENT_ID?.trim() || '',
+  clientSecret = process.env.PAYSERA_CLIENT_SECRET?.trim() || '',
+  fetchImpl = globalThis.fetch,
+  now = () => Date.now()
+} = {}) {
+  let cachedAccessToken = '';
+  let expiresAt = 0;
+  let refreshPromise = null;
+
+  return async function getPayseraAccessToken() {
+    if (!clientId || !clientSecret) {
+      throw new PaymentError(503, 'Paysera checkout is not configured.');
+    }
+    if (typeof fetchImpl !== 'function') {
+      throw new PaymentError(503, 'Paysera checkout is not available.');
+    }
+    if (cachedAccessToken && now() < expiresAt - TOKEN_REFRESH_MARGIN_MS) {
+      return cachedAccessToken;
+    }
+    if (refreshPromise) {
+      return refreshPromise;
+    }
+
+    refreshPromise = (async () => {
+      const payload = new URLSearchParams({
+        grant_type: 'client_credentials',
+        client_id: clientId,
+        client_secret: clientSecret
+      });
+      const result = await payseraRequest(
+        fetchImpl,
+        PAYSERA_TOKEN_URL,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: payload.toString()
+        },
+        'OAuth token'
+      );
+      const accessToken = typeof result.access_token === 'string'
+        ? result.access_token.trim()
+        : '';
+      const expiresIn = Number(result.expires_in);
+      if (!accessToken || !Number.isFinite(expiresIn) || expiresIn <= 0) {
+        console.error('[Paysera] OAuth token response omitted a valid access_token or expires_in.');
+        throw new PaymentError(502, 'Paysera returned an invalid access token response.');
+      }
+
+      cachedAccessToken = accessToken;
+      expiresAt = now() + expiresIn * 1000;
+      return cachedAccessToken;
+    })();
+
+    try {
+      return await refreshPromise;
+    } finally {
+      refreshPromise = null;
+    }
+  };
 }
 
-export function verifyPayseraSignature(data, signature, password) {
-  if (!password || typeof data !== 'string' || typeof signature !== 'string' ||
-      !/^[a-f0-9]{32}$/i.test(signature)) {
+export function verifyPayseraWebhookSignature(rawBody, signature, clientSecret) {
+  if (!Buffer.isBuffer(rawBody) ||
+      typeof signature !== 'string' ||
+      !/^[a-f0-9]{64}$/i.test(signature) ||
+      !clientSecret) {
     return false;
   }
-  const expected = Buffer.from(createPayseraSignature(data, password), 'hex');
+
+  const expected = createHmac('sha256', clientSecret).update(rawBody).digest();
   const supplied = Buffer.from(signature, 'hex');
-  return expected.length === supplied.length && timingSafeEqual(expected, supplied);
+  return supplied.length === expected.length && timingSafeEqual(expected, supplied);
 }
 
 function createOrderId() {
@@ -88,6 +165,19 @@ function assertAbsoluteHttpUrl(value, message) {
   return url.toString().replace(/\/+$/, '');
 }
 
+function assertPayseraPaymentUrl(value) {
+  try {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol)) {
+      throw new Error('Unsupported protocol');
+    }
+    return url.toString();
+  } catch {
+    console.error('[Paysera] Payment link response omitted a valid payment_URL.');
+    throw new PaymentError(502, 'Paysera returned an invalid payment link.');
+  }
+}
+
 function delay(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
@@ -102,17 +192,28 @@ function checkoutOrder(db, orderId) {
   `).get(orderId);
 }
 
+function checkoutOrderByReference(db, merchantOrderId, payseraOrderId) {
+  if (merchantOrderId) {
+    const merchantOrder = checkoutOrder(db, String(merchantOrderId));
+    if (merchantOrder) {
+      return merchantOrder;
+    }
+  }
+  if (payseraOrderId) {
+    return db.prepare(`
+      SELECT order_id, email, tier, expected_amount_eur, currency, status,
+        provider_status, payment_id, license_key, email_status, email_locked_until,
+        email_sent_at, created_at, updated_at
+      FROM checkout_orders
+      WHERE payment_id = ?
+    `).get(String(payseraOrderId));
+  }
+  return undefined;
+}
+
 function parseOrderId(value) {
   if (typeof value !== 'string' || !/^ord_[a-f0-9]{48}$/.test(value)) {
     throw new PaymentError(400, 'Enter a valid checkout order ID.');
-  }
-  return value;
-}
-
-function paymentIdFrom(params) {
-  const value = params.get('requestid') || params.get('paymentid') || params.get('orderid');
-  if (!value || value.length > 128) {
-    return null;
   }
   return value;
 }
@@ -214,26 +315,27 @@ export async function dispatchLicenseEmailWithLock({
   return { sent: false, skipped: false, attempts: EMAIL_RETRY_DELAYS_MS.length };
 }
 
-function fulfillFinishedPayment(db, params) {
-  const orderId = params.get('orderid');
-  const paymentId = paymentIdFrom(params);
-  if (!paymentId) {
-    throw new PaymentError(400, 'Paysera callback is missing a valid payment reference.');
+function fulfillFinishedPayment(db, order, payseraOrderId, callbackId) {
+  const providerOrderId = String(payseraOrderId || order.payment_id || '');
+  const providerEventId = String(callbackId || providerOrderId);
+  if (!providerOrderId || !providerEventId) {
+    return { paymentConflict: true };
   }
 
   const transaction = db.transaction(() => {
-    const order = checkoutOrder(db, orderId);
-    if (!order) {
+    const currentOrder = checkoutOrder(db, order.order_id);
+    if (!currentOrder) {
       return { unknown: true };
     }
-    if (order.status !== 'pending') {
-      return { duplicate: true, email: order.email, licenseKey: order.license_key };
+    if (currentOrder.status !== 'pending') {
+      return {
+        duplicate: true,
+        email: currentOrder.email,
+        licenseKey: currentOrder.license_key
+      };
     }
-
-    const existingPaymentOrder = db.prepare(`
-      SELECT order_id FROM checkout_orders WHERE payment_id = ? LIMIT 1
-    `).get(paymentId);
-    if (existingPaymentOrder && existingPaymentOrder.order_id !== orderId) {
+    if (currentOrder.payment_id &&
+        currentOrder.payment_id !== providerOrderId) {
       return { duplicate: true, paymentConflict: true };
     }
 
@@ -242,22 +344,21 @@ function fulfillFinishedPayment(db, params) {
     const claimed = db.prepare(`
       UPDATE checkout_orders
       SET status = 'finished',
-          provider_status = '1',
+          provider_status = 'paid',
           payment_id = ?,
           updated_at = ?
       WHERE order_id = ? AND status = 'pending'
-    `).run(paymentId, timestamp, orderId);
+    `).run(providerOrderId, timestamp, currentOrder.order_id);
     if (claimed.changes !== 1) {
       return { duplicate: true };
     }
 
-    const tier = CHECKOUT_TIERS[order.tier];
+    const tier = CHECKOUT_TIERS[currentOrder.tier];
     if (!tier || !Object.hasOwn(TIERS, tier.licenseTier)) {
-      throw new Error(`Checkout order ${orderId} contains an invalid tier`);
+      throw new Error(`Checkout order ${currentOrder.order_id} contains an invalid tier`);
     }
     const licenseKey = generateLicenseKey();
     const expiresAt = addDays(now, TIERS[tier.licenseTier].days).toISOString();
-    const amountCents = Number(params.get('amount'));
 
     db.prepare(`
       INSERT INTO licenses (
@@ -269,37 +370,44 @@ function fulfillFinishedPayment(db, params) {
       expiresAt,
       timestamp,
       'Purchased via Paysera',
-      order.email,
-      paymentId
+      currentOrder.email,
+      providerEventId
     );
     db.prepare(`
       INSERT INTO processed_payments (
         payment_provider, provider_event_id, license_key, email,
         is_renewal, email_sent, created_at, order_id, amount, currency
       ) VALUES ('paysera', ?, ?, ?, 0, 0, ?, ?, ?, 'EUR')
-    `).run(paymentId, licenseKey, order.email, timestamp, orderId, amountCents / 100);
+    `).run(
+      providerEventId,
+      licenseKey,
+      currentOrder.email,
+      timestamp,
+      currentOrder.order_id,
+      currentOrder.expected_amount_eur
+    );
     db.prepare(`
       UPDATE checkout_orders
       SET license_key = ?, updated_at = ?
       WHERE order_id = ?
-    `).run(licenseKey, timestamp, orderId);
+    `).run(licenseKey, timestamp, currentOrder.order_id);
 
-    return { duplicate: false, email: order.email, licenseKey };
+    return {
+      duplicate: false,
+      email: currentOrder.email,
+      licenseKey
+    };
   });
 
   try {
     return transaction.immediate();
   } catch (error) {
     if (error?.code === 'SQLITE_CONSTRAINT_UNIQUE') {
-      console.warn(`Rejected duplicate Paysera payment reference: ${paymentId}`);
+      console.warn(`Rejected duplicate Paysera callback: ${providerEventId}`);
       return { duplicate: true, paymentConflict: true };
     }
     throw error;
   }
-}
-
-function callbackValue(request, name) {
-  return request.query?.[name] ?? request.body?.[name];
 }
 
 function callbackOk(response) {
@@ -309,15 +417,21 @@ function callbackOk(response) {
 export function createPaymentHandlers({
   db,
   sendEmail,
-  payseraProjectId = '',
-  payseraSignPassword = '',
-  payseraTestMode = '0',
+  payseraClientId = process.env.PAYSERA_CLIENT_ID?.trim() || '',
+  payseraClientSecret = process.env.PAYSERA_CLIENT_SECRET?.trim() || '',
   frontendUrl = '',
   backendUrl = '',
+  fetchImpl = globalThis.fetch,
   sleep
 }) {
+  const getAccessToken = createPayseraAccessTokenProvider({
+    clientId: payseraClientId,
+    clientSecret: payseraClientSecret,
+    fetchImpl
+  });
+
   return {
-    createCheckoutSession(request, response) {
+    async createCheckoutSession(request, response) {
       const email = normalizeEmail(request.body?.email);
       const tier = typeof request.body?.tier === 'string' ? request.body.tier : '';
       const checkoutTier = CHECKOUT_TIERS[tier];
@@ -326,12 +440,6 @@ export function createPaymentHandlers({
       }
       if (!checkoutTier) {
         throw new PaymentError(400, 'Choose a valid license tier.');
-      }
-      if (!payseraProjectId || !payseraSignPassword) {
-        throw new PaymentError(503, 'Paysera checkout is not configured.');
-      }
-      if (!['0', '1'].includes(String(payseraTestMode))) {
-        throw new PaymentError(503, 'PAYSERA_TEST_MODE must be 0 or 1.');
       }
 
       const safeFrontendUrl = assertAbsoluteHttpUrl(
@@ -342,31 +450,82 @@ export function createPaymentHandlers({
         backendUrl,
         'Paysera checkout callback URL is not configured.'
       );
-      const orderId = createOrderId();
+      const merchantOrderId = createOrderId();
+      const amountInCents = Math.round(checkoutTier.amount * 100);
+      if (!Number.isInteger(amountInCents)) {
+        throw new PaymentError(500, 'The configured checkout amount is invalid.');
+      }
       const now = new Date().toISOString();
       db.prepare(`
         INSERT INTO checkout_orders (
           order_id, email, tier, expected_amount_eur, currency,
           status, provider_status, email_status, created_at, updated_at
         ) VALUES (?, ?, ?, ?, 'EUR', 'pending', 'created', 'unsent', ?, ?)
-      `).run(orderId, email, tier, checkoutTier.amount, now, now);
+      `).run(merchantOrderId, email, tier, checkoutTier.amount, now, now);
 
-      const data = encodePayseraData({
-        projectid: payseraProjectId,
-        orderid: orderId,
-        amount: Math.round(checkoutTier.amount * 100),
-        currency: 'EUR',
-        p_email: email,
-        accepturl: `${safeFrontendUrl}/payment/success?order_id=${encodeURIComponent(orderId)}`,
-        cancelurl: `${safeFrontendUrl}/payment/cancel`,
-        callbackurl: `${safeBackendUrl}/api/webhooks/paysera`,
-        version: '1.6',
-        test: String(payseraTestMode)
-      });
-      const sign = createPayseraSignature(data, payseraSignPassword);
+      const accessToken = await getAccessToken();
+      const orderResult = await payseraRequest(
+        fetchImpl,
+        PAYSERA_ORDER_URL,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            redirect_urls: {
+              success_url: `${safeFrontendUrl}/payment/success?order_id=${encodeURIComponent(merchantOrderId)}`,
+              failure_url: `${safeFrontendUrl}/payment/cancel?order_id=${encodeURIComponent(merchantOrderId)}`,
+              callback_url: `${safeBackendUrl}/api/webhooks/paysera`
+            },
+            purchase: {
+              reference: merchantOrderId,
+              amount: amountInCents,
+              currency: 'EUR'
+            }
+          })
+        },
+        'order creation'
+      );
+      const payseraOrderId = orderResult.order_id == null
+        ? ''
+        : String(orderResult.order_id);
+      if (!payseraOrderId || payseraOrderId.length > 128) {
+        console.error('[Paysera] Order creation response omitted a valid order_id.');
+        throw new PaymentError(502, 'Paysera returned an invalid order response.');
+      }
+
+      const linkedAt = new Date().toISOString();
+      db.prepare(`
+        UPDATE checkout_orders
+        SET payment_id = ?, provider_status = 'order_created', updated_at = ?
+        WHERE order_id = ? AND status = 'pending'
+      `).run(payseraOrderId, linkedAt, merchantOrderId);
+
+      const paymentLinkResult = await payseraRequest(
+        fetchImpl,
+        PAYSERA_PAYMENT_LINK_URL,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            order_id: payseraOrderId,
+            name: checkoutTier.title,
+            lifetime: 3600,
+            experience: { language: 'en' },
+            purchase: { amount: amountInCents }
+          })
+        },
+        'payment link creation'
+      );
+      const paymentUrl = assertPayseraPaymentUrl(paymentLinkResult.payment_URL);
       response.status(201).json({
-        redirectUrl: `https://bank.paysera.com/pay/?data=${data}&sign=${sign}`,
-        orderId
+        redirectUrl: paymentUrl,
+        orderId: merchantOrderId
       });
     },
 
@@ -384,60 +543,70 @@ export function createPaymentHandlers({
     },
 
     async payseraCallback(request, response) {
-      if (!payseraSignPassword) {
-        throw new PaymentError(503, 'Paysera callbacks are not configured.');
+      if (!payseraClientSecret) {
+        response.status(503).type('text/plain').send('Paysera webhook is not configured');
+        return;
       }
-      const data = callbackValue(request, 'data');
-      const signature = callbackValue(request, 'ss1');
-      if (!verifyPayseraSignature(data, signature, payseraSignPassword)) {
+      const signature = request.get('x-paysera-signature');
+      if (!verifyPayseraWebhookSignature(
+        request.body,
+        signature,
+        payseraClientSecret
+      )) {
         console.warn('Rejected Paysera callback with an invalid signature.');
-        throw new PaymentError(401, 'Invalid Paysera callback signature.');
+        response.status(401).type('text/plain').send('Invalid signature');
+        return;
       }
 
-      const params = decodePayseraData(data);
-      const orderId = parseOrderId(params.get('orderid'));
-      const order = checkoutOrder(db, orderId);
+      let payload;
+      try {
+        payload = JSON.parse(request.body.toString('utf8'));
+      } catch {
+        throw new PaymentError(400, 'Invalid Paysera callback payload.');
+      }
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        throw new PaymentError(400, 'Invalid Paysera callback payload.');
+      }
+
+      const providerOrder = payload.data?.order;
+      const order = checkoutOrderByReference(
+        db,
+        providerOrder?.merchant_order_id,
+        providerOrder?.paysera_order_id
+      );
       if (!order) {
-        console.warn(`Ignoring Paysera callback for unknown order ID: ${orderId}`);
+        console.warn('Ignoring Paysera callback for an unknown order.');
         callbackOk(response);
         return;
       }
 
-      const providerStatus = params.get('status') || 'unknown';
-      if (providerStatus !== '1') {
+      const providerStatus = typeof providerOrder?.status === 'string'
+        ? providerOrder.status.toLowerCase()
+        : 'unknown';
+      if (providerStatus !== 'paid') {
         db.prepare(`
           UPDATE checkout_orders
           SET provider_status = ?, updated_at = ?
           WHERE order_id = ? AND status = 'pending'
-        `).run(providerStatus, new Date().toISOString(), orderId);
+        `).run(providerStatus, new Date().toISOString(), order.order_id);
         callbackOk(response);
         return;
       }
 
-      const amountCents = Number(params.get('amount'));
-      const currency = (params.get('currency') || '').toUpperCase();
-      const expectedAmountCents = Math.round(order.expected_amount_eur * 100);
-      if (!Number.isInteger(amountCents) ||
-          amountCents !== expectedAmountCents ||
-          currency !== order.currency.toUpperCase()) {
-        db.prepare(`
-          UPDATE checkout_orders
-          SET status = 'amount_mismatch',
-              provider_status = '1',
-              updated_at = ?
-          WHERE order_id = ? AND status = 'pending'
-        `).run(new Date().toISOString(), orderId);
-        console.warn(`Paysera amount or currency mismatch for order ${orderId}`);
-        callbackOk(response);
-        return;
-      }
-
-      const fulfillment = fulfillFinishedPayment(db, params);
-      if (!fulfillment.unknown && !fulfillment.paymentConflict) {
+      const callbackId = request.get('x-paysera-callback-id');
+      const fulfillment = fulfillFinishedPayment(
+        db,
+        order,
+        providerOrder?.paysera_order_id,
+        callbackId
+      );
+      if (fulfillment.paymentConflict) {
+        console.warn(`Rejected Paysera callback with a mismatched payment order for ${order.order_id}`);
+      } else if (!fulfillment.unknown) {
         await dispatchLicenseEmailWithLock({
           db,
           sendEmail,
-          orderId,
+          orderId: order.order_id,
           ...(sleep ? { sleep } : {})
         });
       }

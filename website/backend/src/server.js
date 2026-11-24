@@ -33,9 +33,8 @@ function requiredEnvironment(name) {
   return value;
 }
 
-const payseraProjectId = process.env.PAYSERA_PROJECT_ID?.trim() || '';
-const payseraSignPassword = process.env.PAYSERA_SIGN_PASSWORD?.trim() || '';
-const payseraTestMode = process.env.PAYSERA_TEST_MODE?.trim() || '0';
+const payseraClientId = process.env.PAYSERA_CLIENT_ID?.trim() || '';
+const payseraClientSecret = process.env.PAYSERA_CLIENT_SECRET?.trim() || '';
 const jwtSecret = requiredEnvironment('JWT_SECRET');
 const databasePath = requiredEnvironment('LICENSE_DB_PATH');
 const appUrl = (process.env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
@@ -71,9 +70,6 @@ for (const [name, value] of [
   } catch {
     throw new Error(`${name} must be an absolute HTTP or HTTPS URL`);
   }
-  if (!['0', '1'].includes(payseraTestMode)) {
-    throw new Error('PAYSERA_TEST_MODE must be 0 or 1');
-  }
   if (!['http:', 'https:'].includes(configuredUrl.protocol)) {
     throw new Error(`${name} must be an absolute HTTP or HTTPS URL`);
   }
@@ -84,9 +80,8 @@ void sendEmail.verify();
 const paymentHandlers = createPaymentHandlers({
   db,
   sendEmail,
-  payseraProjectId,
-  payseraSignPassword,
-  payseraTestMode,
+  payseraClientId,
+  payseraClientSecret,
   frontendUrl,
   backendUrl
 });
@@ -248,16 +243,10 @@ function proxyLicenseRequest(request, response) {
   request.pipe(upstream);
 }
 
-app.get(
-  '/api/webhooks/paysera',
-  rateLimitByIp('paysera-webhook', 120, 60 * 1000),
-  asyncHandler(paymentHandlers.payseraCallback)
-);
 app.post(
   '/api/webhooks/paysera',
   rateLimitByIp('paysera-webhook', 120, 60 * 1000),
-  express.urlencoded({ extended: false, limit: '64kb' }),
-  express.json({ limit: '64kb' }),
+  express.raw({ type: 'application/json', limit: '256kb' }),
   asyncHandler(paymentHandlers.payseraCallback)
 );
 

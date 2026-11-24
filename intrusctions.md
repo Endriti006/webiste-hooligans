@@ -1,48 +1,64 @@
-# White-Label Storefront Refactor & Paysera Checkout Integration
+Refactor our Express backend payment integration (website/backend/src/payments.js and any related checkout/webhook routes in server.js or routes/) from legacy Paysera Classic (WebToPay v1.6) to the Paysera Checkout Modern REST API using OAuth2.
 
-We are refactoring this web application into a configurable, white-label digital storefront for **NordicUI Studio** (a digital store selling UI component kits, Figma/React dashboard templates, and developer design systems) and migrating our payment gateway to **Paysera Checkout**.
+Use these exact environment variables already configured on Railway:
+- PAYSERA_CLIENT_ID
+- PAYSERA_CLIENT_SECRET
+- BACKEND_URL (no trailing slash)
+- FRONTEND_URL (no trailing slash)
 
-Please complete the following changes across `website/frontend` and `website/backend`:
+Remove any references to PAYSERA_PROJECT_ID, PAYSERA_SIGN_PASSWORD, PAYSERA_TEST_MODE, or legacy bank.paysera.com/pay/ WebToPay form signing.
 
-## 1. Config-Driven Branding & Content (`storeConfig.js`)
-- Create a centralized configuration file `website/frontend/src/config/storeConfig.js` (and a matching `website/backend/src/productConfig.js`) that controls all visible brand text, product names, feature cards, FAQs, pricing labels, metadata, and email copy.
-- Support switching content profiles cleanly via an environment variable (`VITE_STORE_PROFILE` / `STORE_PROFILE`) so the storefront copy and product labels can be updated from one place without modifying payment or licensing logic.
-- Set the default profile (`ui_studio`) to **NordicUI Studio**:
-  - **HTML `<title>` & Meta Tags**: `NordicUI Studio — Production React & Figma UI Kits`
-  - **Hero Section**: Pitch production-ready React, Tailwind, and Figma dashboard templates and design systems for web developers.
-  - **Feature Cards**: Focus on responsive React/TypeScript components, dark/light theme tokens, Figma auto-layout files, and instant license key access to the private component registry.
-  - **Pricing Cards**: Keep our exact 4 existing tiers, durations, and prices, labeled as:
-    - `NordicUI Pro Access — 1 Month`
-    - `NordicUI Pro Access — 6 Months`
-    - `NordicUI Pro Access — 9 Months`
-    - `NordicUI Pro Access — 1 Year`
-  - **Global Scrub**: Remove all remaining references to legacy projects (`hooligan`, `bot`, `skin`, `skinpreview`, `game`, `macro`, `script`, `blender`, `3d`) across all frontend files, HTML metadata, comments, and backend email templates.
+Implement the following 4 parts cleanly:
 
-## 2. Paysera Compliance Footer & Legal Pages
-Paysera requires specific merchant and policy details visible before activating card payments. Add/update:
-- **Footer Merchant Info Block**: Display clean placeholders (loaded from `storeConfig.js`) for Company/Individual Business Name, Registration Number (ARBK), Registered Address, Support Email (`support@nordicui-studio.com`), and Support Phone, plus Visa/Mastercard/Paysera payment badges.
-- **Dedicated Legal Routes or Modals**:
-  - **Terms of Service**: Covers digital software/template license access, usage terms, and account rules.
-  - **Privacy Policy**: Explains collection of email and activation metadata strictly for digital license delivery and Paysera payment processing.
-  - **Refund & Delivery Policy**: Clearly states instant digital delivery via email upon payment confirmation and a clear 14-day refund request procedure via support email.
+1. OAuth2 Access Token Helper (with in-memory caching):
+- POST https://api.paysera.com/auth/realms/Paysera/protocol/openid-connect/token
+- Header: Content-Type: application/x-www-form-urlencoded
+- Body: grant_type=client_credentials&client_id=<PAYSERA_CLIENT_ID>&client_secret=<PAYSERA_CLIENT_SECRET>
+- Cache access_token in memory and refresh it automatically 60 seconds before expires_in elapses.
 
-## 3. Paysera Checkout Backend Integration (`website/backend/src/payments.js`)
-Replace the previous payment provider logic with **Paysera Checkout (WebToPay v1.6)** while keeping our existing database schema, order creation, and HWID license key generation intact:
-- **Env Variables**: `PAYSERA_PROJECT_ID`, `PAYSERA_SIGN_PASSWORD`, `PAYSERA_TEST_MODE` (`1` or `0`), `FRONTEND_URL`, and `BACKEND_URL`.
-- **Checkout Endpoint (`POST /api/checkout/create-session`)**:
-  - Save a pending order in the database first with our internal `orderid`.
-  - Build the Paysera query payload: `projectid`, `orderid`, `amount` (integer in cents, e.g., `5900` for €59.00), `currency: "EUR"`, `p_email`, `accepturl`, `cancelurl`, `callbackurl`, `version: "1.6"`, and `test`.
-  - Base64-encode the URL-encoded query string (replacing `/` with `_` and `+` with `-`) into `data`.
-  - Generate `sign = md5(data + PAYSERA_SIGN_PASSWORD)`.
-  - Return the redirect URL: `https://bank.paysera.com/pay/?data=${data}&sign=${sign}`.
-- **Callback Endpoint (`GET` and `POST /api/webhooks/paysera`)**:
-  - Read `data` and `ss1` from query/body.
-  - Verify `md5(data + PAYSERA_SIGN_PASSWORD) === ss1`.
-  - Decode `data`, confirm `status === "1"` and that the amount/currency match our pending order idempotently.
-  - Trigger our existing license key generator and send the license key email using the brand name from `productConfig.js`.
-  - Respond strictly with HTTP `200` and plain text body `OK` (required by Paysera).
+2. Create Checkout Session (two-step API call):
+- Step A — Create Order:
+  POST https://api.paysera.com/merchant-order/integration/v1/orders
+  Headers: Authorization: Bearer <access_token>, Content-Type: application/json
+  Body:
+  {
+    "redirect_urls": {
+      "success_url": "${FRONTEND_URL}/payment/success?order_id=${merchantOrderId}",
+      "failure_url": "${FRONTEND_URL}/payment/cancel?order_id=${merchantOrderId}",
+      "callback_url": "${BACKEND_URL}/api/webhooks/paysera"
+    },
+    "purchase": {
+      "reference": merchantOrderId,
+      "amount": amountInCentsInteger,
+      "currency": "EUR"
+    }
+  }
+  (Ensure purchase.amount is an integer in minor currency units, e.g., 1900 for €19.00.)
+  Extract order_id from the JSON response.
 
-## 4. Frontend Checkout Flow & Verification
-- Wire the 4 pricing buttons to call `POST /api/checkout/create-session` and redirect the browser to the returned Paysera checkout URL.
-- Add clean `/payment/success` and `/payment/cancel` routes/views.
-- Search the codebase to verify zero leftover legacy strings remain and run `npm run build` to confirm a clean build.
+- Step B — Create Payment Link:
+  POST https://api.paysera.com/checkout-payment-link/integration/v1/payment-links
+  Headers: Authorization: Bearer <access_token>, Content-Type: application/json
+  Body:
+  {
+    "order_id": payseraOrderId,
+    "name": productOrPlanName,
+    "lifetime": 3600,
+    "experience": { "language": "en" },
+    "purchase": { "amount": amountInCentsInteger }
+  }
+  Extract payment_URL from the response and return it to the frontend in the exact JSON field our frontend checkout button already expects. Save the pending order (merchantOrderId, payseraOrderId, email, plan, amount) to our database before returning.
+
+3. Webhook Handler (POST /api/webhooks/paysera):
+- Capture the raw request body Buffer (mount express.raw({ type: 'application/json' }) on /api/webhooks/paysera BEFORE express.json(), or store req.rawBody via express.json's verify hook).
+- Read the header x-paysera-signature.
+- Compute expectedSignature = crypto.createHmac('sha256', process.env.PAYSERA_CLIENT_SECRET).update(rawBody).digest('hex').
+- Compare signatures using crypto.timingSafeEqual (checking Buffer lengths match first). If missing or invalid, return HTTP 401 with 'Invalid signature'.
+- Parse the JSON payload. Look up the order by data.order?.merchant_order_id (fallback to data.order?.paysera_order_id).
+- Only fulfill the order when data.order?.status === 'paid' and the order has not already been fulfilled (make fulfillment idempotent so duplicate callbacks or retries with the same X-Paysera-Callback-Id never issue a second license key).
+- Trigger our existing license key generation and NordicUI Studio delivery email logic, then respond with HTTP 200 and plain text 'OK'.
+
+4. Verification & Cleanup:
+- Keep existing route paths and frontend response shapes unchanged so the Netlify frontend works without edits.
+- Log clear, non-secret error details if Paysera returns a 4xx/5xx error (status code + response body) so debugging in Railway logs is easy.
+- Check if any other files reference PAYSERA_PROJECT_ID or PAYSERA_SIGN_PASSWORD and update them.
