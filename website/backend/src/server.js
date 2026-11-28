@@ -33,8 +33,6 @@ function requiredEnvironment(name) {
   return value;
 }
 
-const payseraClientId = process.env.PAYSERA_CLIENT_ID?.trim() || '';
-const payseraClientSecret = process.env.PAYSERA_CLIENT_SECRET?.trim() || '';
 const jwtSecret = requiredEnvironment('JWT_SECRET');
 const databasePath = requiredEnvironment('LICENSE_DB_PATH');
 const appUrl = (process.env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
@@ -80,10 +78,7 @@ void sendEmail.verify();
 const paymentHandlers = createPaymentHandlers({
   db,
   sendEmail,
-  payseraClientId,
-  payseraClientSecret,
-  frontendUrl,
-  backendUrl
+  frontendUrl
 });
 const limiter = new InMemoryRateLimiter();
 const adminHandlers = createAdminHandlers({ db, limiter });
@@ -112,6 +107,12 @@ const frontendBuild = resolve(websiteRoot, 'frontend/dist');
 if (existsSync(frontendBuild)) {
   app.use(express.static(frontendBuild));
 }
+app.post(
+  '/api/webhooks/whop',
+  rateLimitByIp('whop-webhook', 120, 60 * 1000),
+  express.raw({ type: 'application/json', limit: '256kb' }),
+  asyncHandler(paymentHandlers.whopCallback)
+);
 app.use(createApiOriginMiddleware({
   allowedOrigins: [appUrl, publicBaseUrl, frontendUrl, backendUrl].filter(Boolean),
   railwayPublicDomain: process.env.RAILWAY_PUBLIC_DOMAIN
@@ -243,13 +244,6 @@ function proxyLicenseRequest(request, response) {
   request.pipe(upstream);
 }
 
-app.post(
-  '/api/webhooks/paysera',
-  rateLimitByIp('paysera-webhook', 120, 60 * 1000),
-  express.raw({ type: 'application/json', limit: '256kb' }),
-  asyncHandler(paymentHandlers.payseraCallback)
-);
-
 app.get('/api/health', (request, response) => {
   response.json({ status: 'ok' });
 });
@@ -267,12 +261,12 @@ app.use(cookieParser());
 
 app.post(
   '/api/checkout/create-session',
-  rateLimitByIp('paysera-checkout', 20, 60 * 1000),
+  rateLimitByIp('whop-checkout', 20, 60 * 1000),
   asyncHandler(paymentHandlers.createCheckoutSession)
 );
 app.get(
   '/api/checkout/status',
-  rateLimitByIp('paysera-checkout-status', 60, 60 * 1000),
+  rateLimitByIp('whop-checkout-status', 60, 60 * 1000),
   paymentHandlers.getCheckoutStatus
 );
 app.post(

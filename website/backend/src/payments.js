@@ -5,13 +5,13 @@ import { productConfig } from './productConfig.js';
 
 const EMAIL_LOCK_DURATION_MS = 2 * 60 * 1000;
 const EMAIL_RETRY_DELAYS_MS = [0, 2_000, 5_000];
-const TOKEN_REFRESH_MARGIN_MS = 60 * 1000;
-const PAYSERA_TOKEN_URL =
-  'https://api.paysera.com/auth/realms/Paysera/protocol/openid-connect/token';
-const PAYSERA_ORDER_URL =
-  'https://api.paysera.com/merchant-order/integration/v1/orders';
-const PAYSERA_PAYMENT_LINK_URL =
-  'https://api.paysera.com/checkout-payment-link/integration/v1/payment-links';
+const WHOP_CHECKOUT_URL = 'https://api.whop.com/api/v1/checkout_configurations';
+const WHOP_PLAN_ENV = Object.freeze({
+  '1m': 'WHOP_PLAN_1M',
+  '6m': 'WHOP_PLAN_6M',
+  '9m': 'WHOP_PLAN_9M',
+  '1y': 'WHOP_PLAN_1Y'
+});
 
 export const CHECKOUT_TIERS = Object.freeze(
   Object.fromEntries(
@@ -43,109 +43,60 @@ async function readResponseBody(response) {
   return '';
 }
 
-async function payseraRequest(fetchImpl, url, options, operation) {
+async function whopRequest(fetchImpl, options) {
   let response;
   try {
-    response = await fetchImpl(url, options);
+    response = await fetchImpl(WHOP_CHECKOUT_URL, options);
   } catch (error) {
     console.error(
-      `[Paysera] ${operation} request failed:`,
+      '[Whop] Checkout request failed:',
       error instanceof Error ? error.message : 'Unknown network error'
     );
     throw new PaymentError(502, 'Could not start secure checkout. Please try again.');
   }
 
-  const responseBody = await readResponseBody(response);
+  let responseBody;
+  try {
+    responseBody = await readResponseBody(response);
+  } catch (error) {
+    console.error('[Whop] Could not read checkout response:', error);
+    throw new PaymentError(502, 'Could not start secure checkout. Please try again.');
+  }
   if (!response.ok) {
-    console.error(
-      `[Paysera] ${operation} failed with HTTP ${response.status}: ${responseBody}`
-    );
-    throw new PaymentError(502, 'Paysera rejected the checkout request.');
+    console.error(`[Whop] Checkout failed with HTTP ${response.status}.`);
+    throw new PaymentError(502, 'Whop rejected the checkout request.');
   }
 
   try {
     return responseBody ? JSON.parse(responseBody) : {};
   } catch {
-    console.error(
-      `[Paysera] ${operation} returned invalid JSON with HTTP ${response.status}: ${responseBody}`
-    );
-    throw new PaymentError(502, 'Paysera returned an invalid checkout response.');
+    console.error(`[Whop] Checkout returned invalid JSON with HTTP ${response.status}.`);
+    throw new PaymentError(502, 'Whop returned an invalid checkout response.');
   }
 }
 
-export function createPayseraAccessTokenProvider({
-  clientId = process.env.PAYSERA_CLIENT_ID?.trim() || '',
-  clientSecret = process.env.PAYSERA_CLIENT_SECRET?.trim() || '',
-  fetchImpl = globalThis.fetch,
-  now = () => Date.now()
-} = {}) {
-  let cachedAccessToken = '';
-  let expiresAt = 0;
-  let refreshPromise = null;
-
-  return async function getPayseraAccessToken() {
-    if (!clientId || !clientSecret) {
-      throw new PaymentError(503, 'Paysera checkout is not configured.');
-    }
-    if (typeof fetchImpl !== 'function') {
-      throw new PaymentError(503, 'Paysera checkout is not available.');
-    }
-    if (cachedAccessToken && now() < expiresAt - TOKEN_REFRESH_MARGIN_MS) {
-      return cachedAccessToken;
-    }
-    if (refreshPromise) {
-      return refreshPromise;
-    }
-
-    refreshPromise = (async () => {
-      const payload = new URLSearchParams({
-        grant_type: 'client_credentials',
-        client_id: clientId,
-        client_secret: clientSecret
-      });
-      const result = await payseraRequest(
-        fetchImpl,
-        PAYSERA_TOKEN_URL,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: payload.toString()
-        },
-        'OAuth token'
-      );
-      const accessToken = typeof result.access_token === 'string'
-        ? result.access_token.trim()
-        : '';
-      const expiresIn = Number(result.expires_in);
-      if (!accessToken || !Number.isFinite(expiresIn) || expiresIn <= 0) {
-        console.error('[Paysera] OAuth token response omitted a valid access_token or expires_in.');
-        throw new PaymentError(502, 'Paysera returned an invalid access token response.');
-      }
-
-      cachedAccessToken = accessToken;
-      expiresAt = now() + expiresIn * 1000;
-      return cachedAccessToken;
-    })();
-
-    try {
-      return await refreshPromise;
-    } finally {
-      refreshPromise = null;
-    }
-  };
-}
-
-export function verifyPayseraWebhookSignature(rawBody, signature, clientSecret) {
-  if (!Buffer.isBuffer(rawBody) ||
-      typeof signature !== 'string' ||
-      !/^[a-f0-9]{64}$/i.test(signature) ||
-      !clientSecret) {
+export function verifyWhopWebhookSignature(rawBody, webhookId, timestamp, signature, secret, now = Date.now()) {
+  if (!Buffer.isBuffer(rawBody) || typeof webhookId !== 'string' || !webhookId ||
+      typeof signature !== 'string' || !signature || !secret ||
+      typeof timestamp !== 'string' || !/^\d+$/.test(timestamp)) {
     return false;
   }
-
-  const expected = createHmac('sha256', clientSecret).update(rawBody).digest();
-  const supplied = Buffer.from(signature, 'hex');
-  return supplied.length === expected.length && timingSafeEqual(expected, supplied);
+  const timestampMs = Number(timestamp) * 1000;
+  if (!Number.isSafeInteger(timestampMs) || Math.abs(now - timestampMs) > 5 * 60 * 1000) {
+    return false;
+  }
+  const expected = Buffer.from(
+    createHmac('sha256', secret)
+      .update(`${webhookId}.${timestamp}.`)
+      .update(rawBody)
+      .digest('base64'),
+    'utf8'
+  );
+  return signature.split(/\s+/).some((entry) => {
+    if (!entry.startsWith('v1,')) return false;
+    const supplied = Buffer.from(entry.slice(3), 'utf8');
+    return supplied.length === expected.length && timingSafeEqual(expected, supplied);
+  });
 }
 
 function createOrderId() {
@@ -165,16 +116,17 @@ function assertAbsoluteHttpUrl(value, message) {
   return url.toString().replace(/\/+$/, '');
 }
 
-function assertPayseraPaymentUrl(value) {
+function assertWhopPaymentUrl(value) {
   try {
+    if (typeof value !== 'string') throw new Error('Missing URL');
     const url = new URL(value);
     if (!['http:', 'https:'].includes(url.protocol)) {
       throw new Error('Unsupported protocol');
     }
-    return url.toString();
+    return value;
   } catch {
-    console.error('[Paysera] Payment link response omitted a valid payment_URL.');
-    throw new PaymentError(502, 'Paysera returned an invalid payment link.');
+    console.error('[Whop] Checkout response omitted a valid purchase_url.');
+    throw new PaymentError(502, 'Whop returned an invalid payment link.');
   }
 }
 
@@ -190,25 +142,6 @@ function checkoutOrder(db, orderId) {
     FROM checkout_orders
     WHERE order_id = ?
   `).get(orderId);
-}
-
-function checkoutOrderByReference(db, merchantOrderId, payseraOrderId) {
-  if (merchantOrderId) {
-    const merchantOrder = checkoutOrder(db, String(merchantOrderId));
-    if (merchantOrder) {
-      return merchantOrder;
-    }
-  }
-  if (payseraOrderId) {
-    return db.prepare(`
-      SELECT order_id, email, tier, expected_amount_eur, currency, status,
-        provider_status, payment_id, license_key, email_status, email_locked_until,
-        email_sent_at, created_at, updated_at
-      FROM checkout_orders
-      WHERE payment_id = ?
-    `).get(String(payseraOrderId));
-  }
-  return undefined;
 }
 
 function parseOrderId(value) {
@@ -293,7 +226,7 @@ export async function dispatchLicenseEmailWithLock({
         db.prepare(`
           UPDATE processed_payments
           SET email_sent = 1
-          WHERE payment_provider = 'paysera' AND order_id = ?
+          WHERE order_id = ?
         `).run(orderId);
       }
       return { sent: delivered.changes === 1, skipped: false, attempts: attempt + 1 };
@@ -309,20 +242,21 @@ export async function dispatchLicenseEmailWithLock({
     WHERE order_id = ? AND email_status = 'sending'
   `).run(failedAt, orderId);
   console.error(
-    `License email delivery failed (paysera, ${orderId}):`,
+    `License email delivery failed (${orderId}):`,
     lastError instanceof Error ? lastError.message : 'Unknown email provider error'
   );
   return { sent: false, skipped: false, attempts: EMAIL_RETRY_DELAYS_MS.length };
 }
 
-function fulfillFinishedPayment(db, order, payseraOrderId, callbackId) {
-  const providerOrderId = String(payseraOrderId || order.payment_id || '');
-  const providerEventId = String(callbackId || providerOrderId);
-  if (!providerOrderId || !providerEventId) {
-    return { paymentConflict: true };
-  }
-
+function fulfillFinishedPayment(db, order, paymentId, providerEventId) {
   const transaction = db.transaction(() => {
+    const processed = db.prepare(`
+      SELECT order_id FROM processed_payments
+      WHERE payment_provider = 'whop' AND provider_event_id = ?
+    `).get(providerEventId);
+    if (processed) {
+      return { duplicate: true, paymentConflict: processed.order_id !== order.order_id };
+    }
     const currentOrder = checkoutOrder(db, order.order_id);
     if (!currentOrder) {
       return { unknown: true };
@@ -334,11 +268,6 @@ function fulfillFinishedPayment(db, order, payseraOrderId, callbackId) {
         licenseKey: currentOrder.license_key
       };
     }
-    if (currentOrder.payment_id &&
-        currentOrder.payment_id !== providerOrderId) {
-      return { duplicate: true, paymentConflict: true };
-    }
-
     const now = new Date();
     const timestamp = now.toISOString();
     const claimed = db.prepare(`
@@ -348,7 +277,7 @@ function fulfillFinishedPayment(db, order, payseraOrderId, callbackId) {
           payment_id = ?,
           updated_at = ?
       WHERE order_id = ? AND status = 'pending'
-    `).run(providerOrderId, timestamp, currentOrder.order_id);
+    `).run(paymentId, timestamp, currentOrder.order_id);
     if (claimed.changes !== 1) {
       return { duplicate: true };
     }
@@ -364,12 +293,12 @@ function fulfillFinishedPayment(db, order, payseraOrderId, callbackId) {
       INSERT INTO licenses (
         "key", hwid, status, expires_at, created_at, activated_at,
         last_seen_at, activation_count, note, email, payment_provider, provider_event_id
-      ) VALUES (?, NULL, 'active', ?, ?, NULL, NULL, 0, ?, ?, 'paysera', ?)
+      ) VALUES (?, NULL, 'active', ?, ?, NULL, NULL, 0, ?, ?, 'whop', ?)
     `).run(
       licenseKey,
       expiresAt,
       timestamp,
-      'Purchased via Paysera',
+      'Purchased via Whop',
       currentOrder.email,
       providerEventId
     );
@@ -377,7 +306,7 @@ function fulfillFinishedPayment(db, order, payseraOrderId, callbackId) {
       INSERT INTO processed_payments (
         payment_provider, provider_event_id, license_key, email,
         is_renewal, email_sent, created_at, order_id, amount, currency
-      ) VALUES ('paysera', ?, ?, ?, 0, 0, ?, ?, ?, 'EUR')
+      ) VALUES ('whop', ?, ?, ?, 0, 0, ?, ?, ?, 'EUR')
     `).run(
       providerEventId,
       licenseKey,
@@ -403,7 +332,7 @@ function fulfillFinishedPayment(db, order, payseraOrderId, callbackId) {
     return transaction.immediate();
   } catch (error) {
     if (error?.code === 'SQLITE_CONSTRAINT_UNIQUE') {
-      console.warn(`Rejected duplicate Paysera callback: ${providerEventId}`);
+      console.warn(`Rejected duplicate Whop payment or webhook: ${providerEventId}`);
       return { duplicate: true, paymentConflict: true };
     }
     throw error;
@@ -417,44 +346,41 @@ function callbackOk(response) {
 export function createPaymentHandlers({
   db,
   sendEmail,
-  payseraClientId = process.env.PAYSERA_CLIENT_ID?.trim() || '',
-  payseraClientSecret = process.env.PAYSERA_CLIENT_SECRET?.trim() || '',
+  whopApiKey = process.env.WHOP_API_KEY?.trim() || '',
+  whopWebhookSecret = process.env.WHOP_WEBHOOK_SECRET || '',
+  whopAccountId = process.env.WHOP_ACCOUNT_ID?.trim() || '',
+  whopPlans = process.env,
   frontendUrl = '',
-  backendUrl = '',
   fetchImpl = globalThis.fetch,
   sleep
 }) {
-  const getAccessToken = createPayseraAccessTokenProvider({
-    clientId: payseraClientId,
-    clientSecret: payseraClientSecret,
-    fetchImpl
-  });
-
   return {
     async createCheckoutSession(request, response) {
       const email = normalizeEmail(request.body?.email);
       const tier = typeof request.body?.tier === 'string' ? request.body.tier : '';
-      const checkoutTier = CHECKOUT_TIERS[tier];
+      const checkoutTier = Object.hasOwn(CHECKOUT_TIERS, tier) ? CHECKOUT_TIERS[tier] : null;
+      const planEnv = Object.hasOwn(WHOP_PLAN_ENV, tier) ? WHOP_PLAN_ENV[tier] : null;
+      const planId = planEnv && typeof whopPlans[planEnv] === 'string'
+        ? whopPlans[planEnv].trim()
+        : '';
       if (!email) {
         throw new PaymentError(400, 'Enter a valid email address.');
       }
       if (!checkoutTier) {
         throw new PaymentError(400, 'Choose a valid license tier.');
       }
-
+      if (!planId) {
+        console.error(`[Whop] Missing configured plan for tier ${tier}.`);
+        throw new PaymentError(400, 'The selected license tier is unavailable.');
+      }
+      if (!whopApiKey || !whopAccountId || typeof fetchImpl !== 'function') {
+        throw new PaymentError(503, 'Whop checkout is not configured.');
+      }
       const safeFrontendUrl = assertAbsoluteHttpUrl(
         frontendUrl,
-        'Paysera checkout frontend URL is not configured.'
-      );
-      const safeBackendUrl = assertAbsoluteHttpUrl(
-        backendUrl,
-        'Paysera checkout callback URL is not configured.'
+        'Whop checkout frontend URL is not configured.'
       );
       const merchantOrderId = createOrderId();
-      const amountInCents = Math.round(checkoutTier.amount * 100);
-      if (!Number.isInteger(amountInCents)) {
-        throw new PaymentError(500, 'The configured checkout amount is invalid.');
-      }
       const now = new Date().toISOString();
       db.prepare(`
         INSERT INTO checkout_orders (
@@ -463,66 +389,22 @@ export function createPaymentHandlers({
         ) VALUES (?, ?, ?, ?, 'EUR', 'pending', 'created', 'unsent', ?, ?)
       `).run(merchantOrderId, email, tier, checkoutTier.amount, now, now);
 
-      const accessToken = await getAccessToken();
-      const orderResult = await payseraRequest(
-        fetchImpl,
-        PAYSERA_ORDER_URL,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            redirect_urls: {
-              success_url: `${safeFrontendUrl}/payment/success?order_id=${encodeURIComponent(merchantOrderId)}`,
-              failure_url: `${safeFrontendUrl}/payment/cancel?order_id=${encodeURIComponent(merchantOrderId)}`,
-              callback_url: `${safeBackendUrl}/api/webhooks/paysera`
-            },
-            purchase: {
-              reference: merchantOrderId,
-              amount: amountInCents,
-              currency: 'EUR'
-            }
-          })
+      const data = await whopRequest(fetchImpl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${whopApiKey}`,
+          'Content-Type': 'application/json',
+          'Idempotency-Key': `checkout-${merchantOrderId}`
         },
-        'order creation'
-      );
-      const payseraOrderId = orderResult.order_id == null
-        ? ''
-        : String(orderResult.order_id);
-      if (!payseraOrderId || payseraOrderId.length > 128) {
-        console.error('[Paysera] Order creation response omitted a valid order_id.');
-        throw new PaymentError(502, 'Paysera returned an invalid order response.');
-      }
-
-      const linkedAt = new Date().toISOString();
-      db.prepare(`
-        UPDATE checkout_orders
-        SET payment_id = ?, provider_status = 'order_created', updated_at = ?
-        WHERE order_id = ? AND status = 'pending'
-      `).run(payseraOrderId, linkedAt, merchantOrderId);
-
-      const paymentLinkResult = await payseraRequest(
-        fetchImpl,
-        PAYSERA_PAYMENT_LINK_URL,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            order_id: payseraOrderId,
-            name: checkoutTier.title,
-            lifetime: 3600,
-            experience: { language: 'en' },
-            purchase: { amount: amountInCents }
-          })
-        },
-        'payment link creation'
-      );
-      const paymentUrl = assertPayseraPaymentUrl(paymentLinkResult.payment_URL);
+        body: JSON.stringify({
+          account_id: whopAccountId,
+          variant_id: planId,
+          mode: 'payment',
+          redirect_url: `${safeFrontendUrl}/payment/success?orderId=${encodeURIComponent(merchantOrderId)}`,
+          metadata: { orderId: String(merchantOrderId), plan: String(tier), email: String(email) }
+        })
+      });
+      const paymentUrl = assertWhopPaymentUrl(data?.purchase_url);
       response.status(201).json({
         redirectUrl: paymentUrl,
         orderId: merchantOrderId
@@ -542,72 +424,80 @@ export function createPaymentHandlers({
       });
     },
 
-    async payseraCallback(request, response) {
-      if (!payseraClientSecret) {
-        response.status(503).type('text/plain').send('Paysera webhook is not configured');
+    async whopCallback(request, response) {
+      const webhookId = request.get('webhook-id');
+      const timestamp = request.get('webhook-timestamp');
+      const signature = request.get('webhook-signature');
+      if (!webhookId || !timestamp || !signature) {
+        response.status(401).type('text/plain').send('Invalid signature');
         return;
       }
-      const signature = request.get('x-paysera-signature');
-      if (!verifyPayseraWebhookSignature(
+      if (!whopWebhookSecret) {
+        console.error('[Whop] Webhook secret is not configured.');
+        response.status(503).type('text/plain').send('Whop webhook is not configured');
+        return;
+      }
+      if (!verifyWhopWebhookSignature(
         request.body,
+        webhookId,
+        timestamp,
         signature,
-        payseraClientSecret
+        whopWebhookSecret
       )) {
-        console.warn('Rejected Paysera callback with an invalid signature.');
+        console.warn('Rejected Whop callback with invalid signature or timestamp.');
         response.status(401).type('text/plain').send('Invalid signature');
         return;
       }
 
-      let payload;
+      let event;
       try {
-        payload = JSON.parse(request.body.toString('utf8'));
+        event = JSON.parse(request.body.toString('utf8'));
       } catch {
-        throw new PaymentError(400, 'Invalid Paysera callback payload.');
+        throw new PaymentError(400, 'Invalid Whop callback payload.');
       }
-      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-        throw new PaymentError(400, 'Invalid Paysera callback payload.');
+      if (!event || typeof event !== 'object' || Array.isArray(event)) {
+        throw new PaymentError(400, 'Invalid Whop callback payload.');
       }
-
-      const providerOrder = payload.data?.order;
-      const order = checkoutOrderByReference(
-        db,
-        providerOrder?.merchant_order_id,
-        providerOrder?.paysera_order_id
-      );
+      if (event.type !== 'payment.succeeded') {
+        callbackOk(response);
+        return;
+      }
+      const metadata = event.data?.metadata;
+      const orderId = parseOrderId(metadata?.orderId);
+      const order = checkoutOrder(db, orderId);
       if (!order) {
-        console.warn('Ignoring Paysera callback for an unknown order.');
-        callbackOk(response);
-        return;
+        console.warn(`Whop callback references an unknown order: ${orderId}`);
+        throw new PaymentError(404, 'Checkout order not found.');
       }
-
-      const providerStatus = typeof providerOrder?.status === 'string'
-        ? providerOrder.status.toLowerCase()
-        : 'unknown';
-      if (providerStatus !== 'paid') {
-        db.prepare(`
-          UPDATE checkout_orders
-          SET provider_status = ?, updated_at = ?
-          WHERE order_id = ? AND status = 'pending'
-        `).run(providerStatus, new Date().toISOString(), order.order_id);
-        callbackOk(response);
-        return;
+      const email = normalizeEmail(metadata?.email || event.data?.user?.email);
+      if (metadata?.plan !== order.tier || !email || email !== order.email) {
+        console.warn(`Whop callback metadata does not match order ${orderId}.`);
+        throw new PaymentError(400, 'Whop callback metadata does not match the order.');
       }
-
-      const callbackId = request.get('x-paysera-callback-id');
+      const paymentId = typeof event.data?.id === 'string' && event.data.id
+        ? event.data.id
+        : null;
       const fulfillment = fulfillFinishedPayment(
         db,
         order,
-        providerOrder?.paysera_order_id,
-        callbackId
+        paymentId,
+        webhookId
       );
       if (fulfillment.paymentConflict) {
-        console.warn(`Rejected Paysera callback with a mismatched payment order for ${order.order_id}`);
-      } else if (!fulfillment.unknown) {
-        await dispatchLicenseEmailWithLock({
+        console.warn(`Rejected conflicting Whop callback for ${order.order_id}`);
+        throw new PaymentError(409, 'Whop payment conflicts with an existing checkout.');
+      }
+      if (fulfillment.unknown) {
+        throw new PaymentError(404, 'Checkout order not found.');
+      }
+      if (!fulfillment.duplicate) {
+        void dispatchLicenseEmailWithLock({
           db,
           sendEmail,
           orderId: order.order_id,
           ...(sleep ? { sleep } : {})
+        }).catch((error) => {
+          console.error(`License email dispatch failed for ${order.order_id}:`, error);
         });
       }
       callbackOk(response);

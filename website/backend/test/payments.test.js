@@ -8,54 +8,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openLicenseDatabase } from '../src/database.js';
 import {
-  CHECKOUT_TIERS,
-  createPayseraAccessTokenProvider,
   createPaymentHandlers,
   dispatchLicenseEmailWithLock,
-  verifyPayseraWebhookSignature
+  verifyWhopWebhookSignature
 } from '../src/payments.js';
 
-const clientId = 'paysera-client-id';
-const clientSecret = 'paysera-client-secret';
-
-function jsonResponse(body, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json' }
-  });
-}
-
-function createPayseraFetch() {
-  const requests = [];
-  let orderSequence = 0;
-  const fetchImpl = async (url, options) => {
-    requests.push({ url, options });
-    if (url.includes('/openid-connect/token')) {
-      assert.equal(options.method, 'POST');
-      return jsonResponse({
-        access_token: 'cached-access-token',
-        expires_in: 3600,
-        token_type: 'Bearer'
-      });
-    }
-    if (url.endsWith('/merchant-order/integration/v1/orders')) {
-      orderSequence += 1;
-      return jsonResponse({ order_id: `paysera-order-${orderSequence}` }, 201);
-    }
-    if (url.endsWith('/checkout-payment-link/integration/v1/payment-links')) {
-      const order = JSON.parse(options.body);
-      return jsonResponse({
-        payment_URL: `https://checkout.example.com/${order.order_id}`
-      }, 201);
-    }
-    throw new Error(`Unexpected fetch URL: ${url}`);
-  };
-  return { fetchImpl, requests };
-}
+const webhookSecret = 'ws_test-literal-secret';
+const planIds = {
+  WHOP_PLAN_1M: 'plan_1m',
+  WHOP_PLAN_6M: 'plan_6m',
+  WHOP_PLAN_9M: 'plan_9m',
+  WHOP_PLAN_1Y: 'plan_1y'
+};
 
 async function paymentFixture(context, {
   sendEmail,
-  fetchImpl
+  fetchImpl,
+  whopPlans = planIds
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'nordicui-payments-'));
   const filename = join(directory, 'licenses.db');
@@ -77,41 +46,43 @@ async function paymentFixture(context, {
 
   const db = openLicenseDatabase(filename);
   const emails = [];
-  const emailSender = typeof sendEmail === 'function'
-    ? sendEmail
-    : async (message) => { emails.push(message); };
-  const paysera = createPayseraFetch();
+  const requests = [];
   const handlers = createPaymentHandlers({
     db,
-    sendEmail: emailSender,
-    payseraClientId: clientId,
-    payseraClientSecret: clientSecret,
+    sendEmail: sendEmail || (async (message) => { emails.push(message); }),
+    whopApiKey: 'test-api-key',
+    whopWebhookSecret: webhookSecret,
+    whopAccountId: 'biz_test',
+    whopPlans,
     frontendUrl: 'https://shop.example.com',
-    backendUrl: 'https://api.example.com',
-    fetchImpl: fetchImpl || paysera.fetchImpl,
+    fetchImpl: fetchImpl || (async (url, options) => {
+      requests.push({ url, options });
+      const { orderId } = JSON.parse(options.body).metadata;
+      const pending = db.prepare('SELECT status FROM checkout_orders WHERE order_id = ?').get(orderId);
+      assert.equal(pending?.status, 'pending');
+      return new Response(JSON.stringify({ purchase_url: 'https://checkout.example.com/pay' }), {
+        status: 201
+      });
+    }),
     sleep: async () => {}
   });
   const app = express();
+  const asyncHandler = (handler) => (request, response, next) => {
+    Promise.resolve(handler(request, response)).catch(next);
+  };
   app.post(
-    '/api/webhooks/paysera',
+    '/api/webhooks/whop',
     express.raw({ type: 'application/json' }),
-    (request, response, next) => {
-      handlers.payseraCallback(request, response).catch(next);
-    }
+    asyncHandler(handlers.whopCallback)
   );
   app.use(express.json());
-  app.post('/api/checkout/create-session', (request, response, next) => {
-    handlers.createCheckoutSession(request, response).catch(next);
-  });
+  app.post('/api/checkout/create-session', asyncHandler(handlers.createCheckoutSession));
   app.get('/api/checkout/status', (request, response, next) => {
     try {
       handlers.getCheckoutStatus(request, response);
     } catch (error) {
       next(error);
     }
-  });
-  app.post('/api/admin/checkout-orders/:orderId/retry-email', (request, response, next) => {
-    handlers.retryLicenseEmail(request, response).catch(next);
   });
   app.use((error, request, response, next) => {
     if (response.headersSent) {
@@ -123,18 +94,18 @@ async function paymentFixture(context, {
   const server = await new Promise((resolve) => {
     const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
   });
-  context.after(() => {
-    db.close();
-    rmSync(directory, { recursive: true, force: true });
-    return new Promise((resolve, reject) => {
+  context.after(async () => {
+    await new Promise((resolve, reject) => {
       server.close((error) => error ? reject(error) : resolve());
     });
+    db.close();
+    rmSync(directory, { recursive: true, force: true });
   });
 
   return {
     db,
     emails,
-    payseraRequests: paysera.requests,
+    requests,
     request: (path, options = {}) => fetch(`http://127.0.0.1:${server.address().port}${path}`, options)
   };
 }
@@ -146,241 +117,196 @@ async function createOrder(fixture, tier = '1m', email = 'buyer@example.com') {
     body: JSON.stringify({ tier, email })
   });
   assert.equal(response.status, 201);
-  const checkout = { ...(await response.json()), tier };
-  const order = fixture.db.prepare(`
-    SELECT payment_id FROM checkout_orders WHERE order_id = ?
-  `).get(checkout.orderId);
-  return { ...checkout, payseraOrderId: order.payment_id };
+  const result = await response.json();
+  assert.deepEqual(Object.keys(result).sort(), ['orderId', 'redirectUrl']);
+  return { ...result, tier, email };
 }
 
 function callbackRequest(order, {
-  status = 'paid',
-  useMerchantOrderId = true,
-  callbackId = `callback-${order.orderId}`,
-  signatureOverride
+  type = 'payment.succeeded',
+  webhookId = `msg-${order.orderId}`,
+  timestamp = String(Math.floor(Date.now() / 1000)),
+  signature,
+  useUserEmail = false
 } = {}) {
-  const payload = {
+  const body = JSON.stringify({
+    type,
     data: {
-      order: {
-        ...(useMerchantOrderId ? { merchant_order_id: order.orderId } : {}),
-        paysera_order_id: order.payseraOrderId,
-        status
-      }
+      id: `pay-${order.orderId}`,
+      metadata: {
+        orderId: order.orderId,
+        plan: order.tier,
+        ...(useUserEmail ? {} : { email: order.email })
+      },
+      ...(useUserEmail ? { user: { email: order.email } } : {})
     }
-  };
-  const body = JSON.stringify(payload);
-  const signature = signatureOverride ||
-    createHmac('sha256', clientSecret).update(body).digest('hex');
+  });
+  const digest = createHmac('sha256', webhookSecret)
+    .update(`${webhookId}.${timestamp}.${body}`).digest('base64');
   return {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      'x-paysera-signature': signature,
-      'x-paysera-callback-id': callbackId
+      'webhook-id': webhookId,
+      'webhook-timestamp': timestamp,
+      'webhook-signature': signature ?? `v1,${digest}`
     },
     body
   };
 }
 
-test('checkout creates a merchant order and payment link for every tier', async (context) => {
+test('checkout sends each configured plan to Whop and returns the purchase URL and order ID', async (context) => {
   const fixture = await paymentFixture(context);
-
-  for (const [tier, details] of Object.entries(CHECKOUT_TIERS)) {
-    const checkout = await createOrder(fixture, tier, `buyer+${tier}@example.com`);
+  for (const [tier, planId] of Object.entries({
+    '1m': planIds.WHOP_PLAN_1M,
+    '6m': planIds.WHOP_PLAN_6M,
+    '9m': planIds.WHOP_PLAN_9M,
+    '1y': planIds.WHOP_PLAN_1Y
+  })) {
+    const email = `buyer+${tier}@example.com`;
+    const checkout = await createOrder(fixture, tier, email);
     assert.match(checkout.orderId, /^ord_[a-f0-9]{48}$/);
-    assert.equal(
-      checkout.redirectUrl,
-      `https://checkout.example.com/${checkout.payseraOrderId}`
+    assert.deepEqual(
+      { redirectUrl: checkout.redirectUrl, orderId: checkout.orderId },
+      { redirectUrl: 'https://checkout.example.com/pay', orderId: checkout.orderId }
     );
-
-    const orderRequest = fixture.payseraRequests
-      .filter((entry) => entry.url.endsWith('/merchant-order/integration/v1/orders'))
-      .at(-1);
-    assert.equal(orderRequest.options.headers.Authorization, 'Bearer cached-access-token');
-    assert.deepEqual(JSON.parse(orderRequest.options.body), {
-      redirect_urls: {
-        success_url: `https://shop.example.com/payment/success?order_id=${checkout.orderId}`,
-        failure_url: `https://shop.example.com/payment/cancel?order_id=${checkout.orderId}`,
-        callback_url: 'https://api.example.com/api/webhooks/paysera'
-      },
-      purchase: {
-        reference: checkout.orderId,
-        amount: Math.round(details.amount * 100),
-        currency: 'EUR'
-      }
-    });
-
-    const paymentLinkRequest = fixture.payseraRequests
-      .filter((entry) => entry.url.endsWith('/checkout-payment-link/integration/v1/payment-links'))
-      .at(-1);
-    assert.equal(
-      paymentLinkRequest.options.headers.Authorization,
-      'Bearer cached-access-token'
-    );
-    assert.deepEqual(JSON.parse(paymentLinkRequest.options.body), {
-      order_id: checkout.payseraOrderId,
-      name: details.title,
-      lifetime: 3600,
-      experience: { language: 'en' },
-      purchase: { amount: Math.round(details.amount * 100) }
+    const { url, options } = fixture.requests.at(-1);
+    assert.equal(url, 'https://api.whop.com/api/v1/checkout_configurations');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.headers.Authorization, 'Bearer test-api-key');
+    assert.equal(options.headers['Content-Type'], 'application/json');
+    assert.equal(options.headers['Idempotency-Key'], `checkout-${checkout.orderId}`);
+    assert.deepEqual(JSON.parse(options.body), {
+      account_id: 'biz_test',
+      variant_id: planId,
+      mode: 'payment',
+      redirect_url: `https://shop.example.com/payment/success?orderId=${checkout.orderId}`,
+      metadata: { orderId: checkout.orderId, plan: tier, email }
     });
   }
-
-  assert.equal(
-    fixture.payseraRequests.filter((entry) => entry.url.includes('/openid-connect/token')).length,
-    1
-  );
-  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM checkout_orders').get().count, 4);
-  assert.equal(
-    fixture.db.prepare("SELECT count(*) AS count FROM checkout_orders WHERE status = 'pending'").get().count,
-    4
-  );
+  assert.equal(fixture.requests.length, 4);
 });
 
-test('OAuth access token is cached and refreshed 60 seconds before expiry', async () => {
-  let now = 1_000;
-  let tokenNumber = 0;
-  const requests = [];
-  const getAccessToken = createPayseraAccessTokenProvider({
-    clientId,
-    clientSecret,
-    now: () => now,
-    fetchImpl: async (url, options) => {
-      requests.push({ url, options });
-      tokenNumber += 1;
-      return jsonResponse({ access_token: `token-${tokenNumber}`, expires_in: 120 });
-    }
-  });
-
-  assert.equal(await getAccessToken(), 'token-1');
-  now += 59_999;
-  assert.equal(await getAccessToken(), 'token-1');
-  now += 1;
-  assert.equal(await getAccessToken(), 'token-2');
-  assert.equal(requests.length, 2);
-  const tokenBody = new URLSearchParams(requests[0].options.body);
-  assert.equal(tokenBody.get('grant_type'), 'client_credentials');
-  assert.equal(tokenBody.get('client_id'), clientId);
-  assert.equal(tokenBody.get('client_secret'), clientSecret);
-});
-
-test('webhook HMAC validates the exact raw body and rejects malformed signatures', () => {
-  const rawBody = Buffer.from('{"data":{"order":{"status":"paid"}}}');
-  const signature = createHmac('sha256', clientSecret).update(rawBody).digest('hex');
-  assert.equal(verifyPayseraWebhookSignature(rawBody, signature, clientSecret), true);
-  assert.equal(
-    verifyPayseraWebhookSignature(Buffer.from(`${rawBody.toString()} `), signature, clientSecret),
-    false
-  );
-  assert.equal(verifyPayseraWebhookSignature(rawBody, undefined, clientSecret), false);
-  assert.equal(verifyPayseraWebhookSignature(rawBody, '0'.repeat(64), clientSecret), false);
-});
-
-test('invalid webhook signatures return 401 Invalid signature without changing state', async (context) => {
-  const fixture = await paymentFixture(context);
-  const checkout = await createOrder(fixture);
-  const response = await fixture.request(
-    '/api/webhooks/paysera',
-    callbackRequest(checkout, { signatureOverride: '0'.repeat(64) })
-  );
-  assert.equal(response.status, 401);
-  assert.equal(await response.text(), 'Invalid signature');
-  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 0);
-});
-
-test('paid webhook fulfills once and can locate the order by either Paysera reference', async (context) => {
-  const fixture = await paymentFixture(context);
-  const first = await createOrder(fixture, '9m');
-  const firstRequest = callbackRequest(first);
-  const responses = await Promise.all([
-    fixture.request('/api/webhooks/paysera', firstRequest),
-    fixture.request('/api/webhooks/paysera', firstRequest)
-  ]);
-  assert.deepEqual(responses.map((response) => response.status), [200, 200]);
-  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 1);
-  assert.equal(fixture.emails.length, 1);
-
-  const firstLicense = fixture.db.prepare(
-    'SELECT expires_at, created_at, payment_provider FROM licenses'
-  ).get();
-  assert.equal(firstLicense.payment_provider, 'paysera');
-  assert.equal(
-    new Date(firstLicense.expires_at).getTime() - new Date(firstLicense.created_at).getTime(),
-    270 * 24 * 60 * 60 * 1000
-  );
-
-  const second = await createOrder(fixture, '1m', 'second@example.com');
-  const fallback = await fixture.request(
-    '/api/webhooks/paysera',
-    callbackRequest(second, { useMerchantOrderId: false })
-  );
-  assert.equal(await fallback.text(), 'OK');
-  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 2);
-  assert.equal(fixture.emails.length, 2);
-});
-
-test('non-paid callbacks update provider status without issuing a license', async (context) => {
-  const fixture = await paymentFixture(context);
-  const checkout = await createOrder(fixture, '6m');
-  const response = await fixture.request(
-    '/api/webhooks/paysera',
-    callbackRequest(checkout, { status: 'pending' })
-  );
-  assert.equal(await response.text(), 'OK');
-  assert.deepEqual(
-    (await (await fixture.request(
-      `/api/checkout/status?order_id=${checkout.orderId}`
-    )).json()),
-    {
-      status: 'pending',
-      providerStatus: 'pending',
-      licenseKey: null
-    }
-  );
-  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 0);
-});
-
-test('Paysera 4xx responses fail checkout without exposing response data to the browser', async (context) => {
-  const fetchImpl = async (url) => {
-    if (url.includes('/openid-connect/token')) {
-      return jsonResponse({ access_token: 'token', expires_in: 3600 });
-    }
-    return new Response('{"error":"invalid_order"}', {
-      status: 422,
-      headers: { 'Content-Type': 'application/json' }
+test('checkout rejects invalid keys and missing plan configuration with 400', async (context) => {
+  const fixture = await paymentFixture(context, { whopPlans: {} });
+  for (const tier of ['invalid', '__proto__', '1m', '6m', '9m', '1y']) {
+    const response = await fixture.request('/api/checkout/create-session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tier, email: 'buyer@example.com' })
     });
-  };
-  const fixture = await paymentFixture(context, { fetchImpl });
+    assert.equal(response.status, 400, tier);
+    assert.ok((await response.json()).error);
+  }
+  assert.equal(fixture.requests.length, 0);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM checkout_orders').get().count, 0);
+});
+
+test('Whop API errors do not expose provider response data to the buyer', async (context) => {
+  const fixture = await paymentFixture(context, {
+    fetchImpl: async () => new Response('provider diagnostic', { status: 422 })
+  });
   const response = await fixture.request('/api/checkout/create-session', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ tier: '1m', email: 'buyer@example.com' })
   });
   assert.equal(response.status, 502);
-  assert.deepEqual(await response.json(), {
-    error: 'Paysera rejected the checkout request.'
-  });
+  assert.deepEqual(await response.json(), { error: 'Whop rejected the checkout request.' });
   assert.equal(
-    fixture.db.prepare("SELECT count(*) AS count FROM checkout_orders WHERE status = 'pending'")
-      .get().count,
+    fixture.db.prepare("SELECT count(*) AS count FROM checkout_orders WHERE status = 'pending'").get().count,
     1
   );
 });
 
+test('signature verification uses the exact raw body and literal secret', () => {
+  const body = Buffer.from('{"type":"payment.succeeded"}');
+  const id = 'msg-test';
+  const timestamp = '1800000000';
+  const digest = createHmac('sha256', webhookSecret)
+    .update(`${id}.${timestamp}.`).update(body).digest('base64');
+  const now = Number(timestamp) * 1000;
+  assert.equal(verifyWhopWebhookSignature(body, id, timestamp, `v1,invalid v1,${digest}`, webhookSecret, now), true);
+  assert.equal(verifyWhopWebhookSignature(Buffer.from(`${body} `), id, timestamp, `v1,${digest}`, webhookSecret, now), false);
+  assert.equal(verifyWhopWebhookSignature(body, id, timestamp, `v1,${digest}`, webhookSecret, now + 300_001), false);
+});
+
+test('webhook rejects missing headers, invalid signatures and expired timestamps', async (context) => {
+  const fixture = await paymentFixture(context);
+  const checkout = await createOrder(fixture);
+  for (const header of ['webhook-id', 'webhook-timestamp', 'webhook-signature']) {
+    const request = callbackRequest(checkout);
+    delete request.headers[header];
+    assert.equal((await fixture.request('/api/webhooks/whop', request)).status, 401, header);
+  }
+  const invalid = callbackRequest(checkout, { signature: 'v1,invalid' });
+  assert.equal((await fixture.request('/api/webhooks/whop', invalid)).status, 401);
+  const expired = callbackRequest(checkout, {
+    timestamp: String(Math.floor(Date.now() / 1000) - 301)
+  });
+  assert.equal((await fixture.request('/api/webhooks/whop', expired)).status, 401);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 0);
+  assert.equal(fixture.emails.length, 0);
+});
+
+test('successful webhook issues one license and email for duplicate event IDs and order IDs', async (context) => {
+  const fixture = await paymentFixture(context);
+  const checkout = await createOrder(fixture, '9m');
+  const request = callbackRequest(checkout, { useUserEmail: true });
+  const responses = await Promise.all([
+    fixture.request('/api/webhooks/whop', request),
+    fixture.request('/api/webhooks/whop', request),
+    fixture.request('/api/webhooks/whop', callbackRequest(checkout, {
+      webhookId: 'msg-second-delivery',
+      useUserEmail: true
+    }))
+  ]);
+  assert.deepEqual(responses.map((response) => response.status), [200, 200, 200]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 1);
+  assert.equal(fixture.emails.length, 1);
+  assert.equal(fixture.emails[0].to, checkout.email);
+  const license = fixture.db.prepare('SELECT "key", expires_at, created_at, payment_provider FROM licenses').get();
+  assert.equal(license.payment_provider, 'whop');
+  assert.equal(new Date(license.expires_at) - new Date(license.created_at), 270 * 24 * 60 * 60 * 1000);
+  assert.match(fixture.emails[0].text, new RegExp(license.key));
+  const status = await fixture.request(`/api/checkout/status?order_id=${checkout.orderId}`);
+  assert.deepEqual(await status.json(), {
+    status: 'finished',
+    providerStatus: 'paid',
+    licenseKey: license.key
+  });
+});
+
+test('non-payment events are acknowledged without issuing a license', async (context) => {
+  const fixture = await paymentFixture(context);
+  const checkout = await createOrder(fixture, '6m');
+  const response = await fixture.request('/api/webhooks/whop', callbackRequest(checkout, {
+    type: 'payment.failed'
+  }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await (await fixture.request(`/api/checkout/status?order_id=${checkout.orderId}`)).json(), {
+    status: 'pending',
+    providerStatus: 'created',
+    licenseKey: null
+  });
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 0);
+  assert.equal(fixture.emails.length, 0);
+});
+
 test('failed email delivery retains the license and can be retried safely', async (context) => {
-  let shouldFail = true;
   let attempts = 0;
   let concurrentRelease;
   const concurrentWait = new Promise((resolve) => { concurrentRelease = resolve; });
   const fixture = await paymentFixture(context, {
     sendEmail: async () => {
       attempts += 1;
-      if (shouldFail) throw new Error('temporary email failure');
-      await concurrentWait;
+      throw new Error('temporary email failure');
     }
   });
   const checkout = await createOrder(fixture);
-  await fixture.request('/api/webhooks/paysera', callbackRequest(checkout));
+  assert.equal((await fixture.request('/api/webhooks/whop', callbackRequest(checkout))).status, 200);
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(attempts, 3);
   const failed = fixture.db.prepare(`
     SELECT status, email_status, license_key FROM checkout_orders WHERE order_id = ?
@@ -388,20 +314,14 @@ test('failed email delivery retains the license and can be retried safely', asyn
   assert.equal(failed.status, 'finished');
   assert.equal(failed.email_status, 'failed');
 
-  shouldFail = false;
-  const firstRetry = dispatchLicenseEmailWithLock({
+  const retry = () => dispatchLicenseEmailWithLock({
     db: fixture.db,
     sendEmail: async () => { attempts += 1; await concurrentWait; },
     orderId: checkout.orderId,
     sleep: async () => {}
   });
-  const secondRetry = dispatchLicenseEmailWithLock({
-    db: fixture.db,
-    sendEmail: async () => { attempts += 1; await concurrentWait; },
-    orderId: checkout.orderId,
-    sleep: async () => {}
-  });
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  const firstRetry = retry();
+  const secondRetry = retry();
   concurrentRelease();
   const results = await Promise.all([firstRetry, secondRetry]);
   assert.equal(results.filter((result) => result.sent).length, 1);

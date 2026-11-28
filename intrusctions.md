@@ -1,32 +1,47 @@
-Update my NordicUI Studio web frontend to replace all Paysera references with Whop, refresh the feature copy, and add clear free-month bonus badges and support perks to the pricing tiers, keeping the existing POST /api/checkout/create-session flow intact.
+Refactor my Express backend (payments.js and server.js) to replace Paysera with Whop API v1, keeping the existing frontend API contract (/api/checkout/create-session returning { redirectUrl, orderId }) and automatic license key email delivery unchanged.
+
+Environment variables already set in Railway:
+- WHOP_API_KEY
+- WHOP_WEBHOOK_SECRET (ws_... string)
+- WHOP_ACCOUNT_ID (biz_... string)
+- WHOP_PLAN_1M, WHOP_PLAN_6M, WHOP_PLAN_9M, WHOP_PLAN_1Y (plan_... strings)
+- FRONTEND_URL
 
 Requirements:
-1. Replace Paysera with Whop:
-   - Search the codebase for any "Paysera" text, logos, badges, or comments (checkout modals, pricing cards, footer, FAQ, Terms/Privacy/Refund pages) and update them to reflect card/wallet checkout powered by Whop (Visa, Mastercard, Apple Pay, Google Pay).
-   - Keep redirecting the browser to `response.redirectUrl` returned by /api/checkout/create-session. Remove any Paysera-specific form posting or client-side signature logic if present.
-   - On `/payment/success`, read `orderId` (and optionally `payment_id` / `status`) from URL query parameters, remove any Paysera query parameter parsing, and display a clear confirmation telling the buyer their license key is being delivered by email.
-   - Keep any NOWPayments crypto option untouched if present.
+1. Checkout creation in payments.js:
+   - Map incoming plan keys ("1m", "6m", "9m", "1y") to process.env.WHOP_PLAN_1M, WHOP_PLAN_6M, WHOP_PLAN_9M, and WHOP_PLAN_1Y. Return 400 if the plan key is invalid or the env var is missing.
+   - Create the internal pending order record first with a unique orderId, buyer email, and plan.
+   - Call POST https://api.whop.com/api/v1/checkout_configurations with headers:
+     - `Authorization: Bearer ${process.env.WHOP_API_KEY}`
+     - `Content-Type: application/json`
+     - `Idempotency-Key: checkout-${orderId}`
+     and JSON body:
+     {
+       "account_id": process.env.WHOP_ACCOUNT_ID,
+       "variant_id": planId,
+       "mode": "payment",
+       "redirect_url": `${process.env.FRONTEND_URL}/payment/success?orderId=${orderId}`,
+       "metadata": {
+         "orderId": String(orderId),
+         "plan": String(planKey),
+         "email": String(buyerEmail)
+       }
+     }
+   - Log and handle non-2xx Whop API responses cleanly.
+   - Return `{ redirectUrl: data.purchase_url, orderId }` so the Netlify frontend needs zero changes.
 
-2. Update the feature card copy where `title: 'Responsive React & TypeScript'` appears:
-   - Replace:
-     title: 'Responsive React & TypeScript'
-     description: 'Accessible, production-ready components and responsive layouts ready to adapt to your product.'
-   - With:
-     title: 'Full Access & Dedicated Support'
-     description: 'Unlock every production-ready React, TypeScript, and Figma kit with direct setup help and ongoing updates.'
+2. Webhook handler in server.js:
+   - Add `POST /api/webhooks/whop` mounted with `express.raw({ type: 'application/json' })` BEFORE `express.json()`.
+   - Verify the Whop Standard Webhooks signature using Node's built-in `crypto` (do NOT strip `ws_` and do NOT base64-decode WHOP_WEBHOOK_SECRET):
+     - Read headers `webhook-id`, `webhook-timestamp`, and `webhook-signature`.
+     - Return 401 if any header is missing or if `webhook-timestamp` is more than 5 minutes old.
+     - Compute HMAC-SHA256 over `${webhookId}.${webhookTimestamp}.${rawBody}` using `process.env.WHOP_WEBHOOK_SECRET` as the literal UTF-8 key, base64-encode the digest, and compare using `crypto.timingSafeEqual` against the `v1,<sig>` values in `webhook-signature` (split on spaces if multiple signatures exist). Return 401 if invalid.
+   - Parse the verified JSON body and only process `event.type === "payment.succeeded"` (return 200 for other event types so Whop does not retry them).
+   - Extract `orderId`, `plan`, and `email` from `event.data.metadata` (fallback to `event.data.user?.email` if metadata email is absent).
+   - Enforce idempotency using `webhook-id` and `orderId` so retried deliveries never generate or email a duplicate license key.
+   - Trigger the existing license generation and email delivery function, and respond with HTTP 200 within 5 seconds.
 
-3. Update the 4 pricing tiers (exact EUR prices, plan keys, badges, and feature bullets):
-   - 1 Month — €59 (plan: "1m"):
-     - Subtitle/Highlight: "Full access for 1 month"
-     - Bullets: "Full access to all features & UI kits", "Direct support & setup help", "Instant license key delivery"
-   - 6 Months — €295 (plan: "6m"):
-     - Badge: "Pay for 5 months + 1 month free" (Save €59)
-     - Bullets: "Full access to all features & UI kits", "Priority support & setup help", "1 month free included"
-   - 9 Months — €413 (plan: "9m"):
-     - Badge: "Pay for 7 months + 2 months free" (Save €118)
-     - Bullets: "Full access to all features & UI kits", "Priority support & setup help", "2 months free included"
-   - 1 Year — €531 (plan: "1y"):
-     - Badge: "Pay for 9 months + 3 months free" (Save €177) — mark as Best Value
-     - Bullets: "Full access to all features & UI kits", "Priority support & setup help", "3 months free included"
-
-4. Output direct code edits without explanations.
+3. Cleanup:
+   - Remove unused Paysera OAuth2 helpers, Paysera signature verification, and the `/api/webhooks/paysera` route.
+   - Keep any existing NOWPayments routes and logic untouched if present.
+   - Output direct code edits without explanations.
