@@ -78,7 +78,9 @@ function Footer() {
         <div className="payment-badges" aria-label="Accepted payment providers">
           <span>Visa</span>
           <span>Mastercard</span>
-          <span>Paysera</span>
+          <span>Apple Pay</span>
+          <span>Google Pay</span>
+          <span>Whop</span>
         </div>
       </div>
     </footer>
@@ -104,8 +106,8 @@ function LandingPage() {
       });
       window.location.assign(checkout.redirectUrl);
     } catch (error) {
-      console.error('Could not open Paysera checkout:', error);
-      setCheckoutError(error.message || 'Paysera checkout could not be opened. Please try again.');
+      console.error('Could not open Whop checkout:', error);
+      setCheckoutError(error.message || 'Whop checkout could not be opened. Please try again.');
       setCheckoutPending(false);
     }
   }
@@ -124,6 +126,12 @@ function LandingPage() {
             return (
               <article className={`plan-card ${highlighted ? 'plan-featured' : ''}`} key={plan.id}>
                 {highlighted && <span className="plan-ribbon">BEST VALUE</span>}
+                {plan.badge && (
+                  <div className="plan-bonus">
+                    <strong>{plan.badge}</strong>
+                    {plan.savings && <span>{plan.savings}</span>}
+                  </div>
+                )}
                 <h2>{plan.title}</h2>
                 <p className="plan-description">{plan.detail}</p>
                 <div className="plan-price" aria-live="polite">
@@ -139,8 +147,8 @@ function LandingPage() {
                 <div className="plan-divider" />
                 <h3 className="included-heading">{pricing.includedHeading}</h3>
                 <ul className="plan-features">
-                  {productFeatures.map((feature) => (
-                    <li key={feature.title}><FeatureCheck />{feature.title}</li>
+                  {(plan.features || productFeatures.map((feature) => feature.title)).map((feature) => (
+                    <li key={feature}><FeatureCheck />{feature}</li>
                   ))}
                 </ul>
               </article>
@@ -194,7 +202,10 @@ function SuccessPage() {
   const [pollingStopped, setPollingStopped] = useState(false);
   const [manualRefreshing, setManualRefreshing] = useState(false);
   const [refreshCooldownSeconds, setRefreshCooldownSeconds] = useState(0);
-  const orderId = searchParams.get('order_id');
+  const orderId = searchParams.get('orderId')
+    || searchParams.get('order_id')
+    || searchParams.get('payment_id');
+  const paymentStatus = searchParams.get('status');
   const validOrderId = orderId && /^ord_[a-f0-9]{48}$/.test(orderId)
     ? orderId
     : null;
@@ -317,7 +328,7 @@ function SuccessPage() {
       <p className="muted">
         {checkout
           ? 'Your access key is ready below and has been queued for delivery to your checkout email.'
-          : 'We are waiting for Paysera to confirm your purchase. This page checks automatically.'}
+          : 'Payment received. We are confirming your purchase and your license key is being delivered by email.'}
       </p>
       {!checkout && checkoutStatus && (
         <p className="payment-note" role="status">
@@ -358,7 +369,7 @@ function SuccessPage() {
       )}
       {!checkout && !providerOrderIdValid && (
         <p className="form-hint" role="status">
-          Payment completed. We&apos;re finalizing your access. Your key will arrive by email as soon as Paysera confirms the payment.
+          Payment completed. We&apos;re finalizing your access. Your license key is being delivered by email.
         </p>
       )}
       {error && <p className={error.includes('temporarily limited') ? 'form-hint' : 'form-error'} role={error.includes('temporarily limited') ? 'status' : 'alert'}>{error}</p>}
