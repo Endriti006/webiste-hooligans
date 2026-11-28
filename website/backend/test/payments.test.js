@@ -127,17 +127,18 @@ function callbackRequest(order, {
   webhookId = `msg-${order.orderId}`,
   timestamp = String(Math.floor(Date.now() / 1000)),
   signature,
-  useUserEmail = false
+  useUserEmail = false,
+  omitMetadata = false
 } = {}) {
   const body = JSON.stringify({
     type,
     data: {
       id: `pay-${order.orderId}`,
-      metadata: {
+      ...(!omitMetadata ? { metadata: {
         orderId: order.orderId,
         plan: order.tier,
         ...(useUserEmail ? {} : { email: order.email })
-      },
+      } } : {}),
       ...(useUserEmail ? { user: { email: order.email } } : {})
     }
   });
@@ -245,6 +246,28 @@ test('webhook rejects missing headers, invalid signatures and expired timestamps
     timestamp: String(Math.floor(Date.now() / 1000) - 301)
   });
   assert.equal((await fixture.request('/api/webhooks/whop', expired)).status, 401);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 0);
+  assert.equal(fixture.emails.length, 0);
+});
+
+test('verified payment events without a valid order ID are acknowledged without fulfillment', async (context) => {
+  const fixture = await paymentFixture(context);
+  const order = { tier: '1m', email: 'buyer@example.com' };
+  const requests = [
+    callbackRequest(order, { omitMetadata: true }),
+    ...[undefined, null, '', 'invalid', 123].map((orderId) => callbackRequest({ ...order, orderId }))
+  ];
+  for (const request of requests) {
+    const response = await fixture.request('/api/webhooks/whop', request);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      received: true, ignored: true, reason: 'missing_order_id'
+    });
+  }
+  const invalidSignature = callbackRequest(order, { signature: 'v1,invalid' });
+  assert.equal((await fixture.request('/api/webhooks/whop', invalidSignature)).status, 401);
+  const unknownOrder = callbackRequest({ ...order, orderId: `ord_${'a'.repeat(48)}` });
+  assert.equal((await fixture.request('/api/webhooks/whop', unknownOrder)).status, 404);
   assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 0);
   assert.equal(fixture.emails.length, 0);
 });

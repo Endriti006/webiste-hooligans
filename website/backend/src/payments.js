@@ -144,8 +144,12 @@ function checkoutOrder(db, orderId) {
   `).get(orderId);
 }
 
+function isValidOrderId(value) {
+  return typeof value === 'string' && /^ord_[a-f0-9]{48}$/.test(value);
+}
+
 function parseOrderId(value) {
-  if (typeof value !== 'string' || !/^ord_[a-f0-9]{48}$/.test(value)) {
+  if (!isValidOrderId(value)) {
     throw new PaymentError(400, 'Enter a valid checkout order ID.');
   }
   return value;
@@ -463,7 +467,12 @@ export function createPaymentHandlers({
         return;
       }
       const metadata = event.data?.metadata;
-      const orderId = parseOrderId(metadata?.orderId);
+      if (!isValidOrderId(metadata?.orderId)) {
+        console.warn('Ignoring Whop payment event with a missing or invalid order ID.');
+        response.status(200).json({ received: true, ignored: true, reason: 'missing_order_id' });
+        return;
+      }
+      const orderId = metadata.orderId;
       const order = checkoutOrder(db, orderId);
       if (!order) {
         console.warn(`Whop callback references an unknown order: ${orderId}`);
