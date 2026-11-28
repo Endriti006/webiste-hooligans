@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openLicenseDatabase } from '../src/database.js';
 import {
+  authorizeTestCheckout,
   createPaymentHandlers,
   dispatchLicenseEmailWithLock,
   verifyWhopWebhookSignature
@@ -18,7 +19,8 @@ const planIds = {
   WHOP_PLAN_1M: 'plan_1m',
   WHOP_PLAN_6M: 'plan_6m',
   WHOP_PLAN_9M: 'plan_9m',
-  WHOP_PLAN_1Y: 'plan_1y'
+  WHOP_PLAN_1Y: 'plan_1y',
+  WHOP_PLAN_TEST: 'plan_test'
 };
 
 async function paymentFixture(context, {
@@ -76,7 +78,17 @@ async function paymentFixture(context, {
     asyncHandler(handlers.whopCallback)
   );
   app.use(express.json());
-  app.post('/api/checkout/create-session', asyncHandler(handlers.createCheckoutSession));
+  app.post(
+    '/api/checkout/create-session',
+    authorizeTestCheckout((request, response, next) => {
+      if (request.get('x-admin-secret') !== 'test-admin-secret') {
+        response.status(401).json({ error: 'Admin authentication required.' });
+        return;
+      }
+      next();
+    }),
+    asyncHandler(handlers.createCheckoutSession)
+  );
   app.get('/api/checkout/status', (request, response, next) => {
     try {
       handlers.getCheckoutStatus(request, response);
@@ -201,6 +213,79 @@ test('checkout rejects invalid keys and missing plan configuration with 400', as
   }
   assert.equal(fixture.requests.length, 0);
   assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM checkout_orders').get().count, 0);
+});
+
+test('test checkout requires admin authorization for either plan field', async (context) => {
+  const fixture = await paymentFixture(context);
+  for (const body of [
+    { plan: 'test' },
+    { tier: 'test' },
+    { plan: '1m', tier: 'test' },
+    { plan: 'test', tier: '1m' }
+  ]) {
+    const response = await fixture.request('/api/checkout/create-session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...body, email: 'buyer@example.com' })
+    });
+    assert.equal(response.status, 401);
+  }
+  assert.equal(fixture.requests.length, 0);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM checkout_orders').get().count, 0);
+});
+
+test('authenticated test checkout rejects a missing Whop test plan', async (context) => {
+  const fixture = await paymentFixture(context, { whopPlans: {} });
+  const response = await fixture.request('/api/checkout/create-session', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-admin-secret': 'test-admin-secret' },
+    body: JSON.stringify({ plan: 'test', email: 'buyer@example.com' })
+  });
+  assert.equal(response.status, 400);
+  assert.equal(fixture.requests.length, 0);
+});
+
+test('admin test checkout uses Whop and delivers one three-day license after payment', async (context) => {
+  const fixture = await paymentFixture(context);
+  const email = 'buyer@example.com';
+  const response = await fixture.request('/api/checkout/create-session', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-admin-secret': 'test-admin-secret' },
+    body: JSON.stringify({ plan: 'test', email })
+  });
+  assert.equal(response.status, 201);
+  const checkout = await response.json();
+  assert.equal(checkout.redirectUrl, 'https://checkout.example.com/pay');
+  const { url, options } = fixture.requests[0];
+  assert.equal(url, 'https://api.whop.com/api/v1/checkout_configurations');
+  assert.equal(options.headers['Idempotency-Key'], `checkout-${checkout.orderId}`);
+  assert.deepEqual(JSON.parse(options.body), {
+    account_id: 'biz_test',
+    variant_id: planIds.WHOP_PLAN_TEST,
+    mode: 'payment',
+    redirect_url: `https://shop.example.com/payment/success?orderId=${checkout.orderId}`,
+    metadata: { orderId: checkout.orderId, plan: 'test', email }
+  });
+  assert.deepEqual(
+    fixture.db.prepare('SELECT tier, expected_amount_eur, currency FROM checkout_orders WHERE order_id = ?')
+      .get(checkout.orderId),
+    { tier: 'test', expected_amount_eur: 1, currency: 'USD' }
+  );
+  const request = callbackRequest({ ...checkout, tier: 'test', email });
+  const responses = await Promise.all([
+    fixture.request('/api/webhooks/whop', request),
+    fixture.request('/api/webhooks/whop', request)
+  ]);
+  assert.deepEqual(responses.map((result) => result.status), [200, 200]);
+  await new Promise((resolve) => setImmediate(resolve));
+  const license = fixture.db.prepare('SELECT "key", created_at, expires_at FROM licenses').get();
+  assert.equal(new Date(license.expires_at) - new Date(license.created_at), 3 * 24 * 60 * 60 * 1000);
+  assert.equal(fixture.emails.length, 1);
+  assert.equal(fixture.emails[0].to, email);
+  assert.match(fixture.emails[0].text, new RegExp(license.key));
+  assert.deepEqual(fixture.db.prepare('SELECT amount, currency FROM processed_payments').get(), {
+    amount: 1, currency: 'USD'
+  });
 });
 
 test('Whop API errors do not expose provider response data to the buyer', async (context) => {

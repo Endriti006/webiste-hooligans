@@ -514,6 +514,7 @@ function AdminPage() {
   const [days, setDays] = useState('30');
   const [customDays, setCustomDays] = useState('30');
   const [email, setEmail] = useState('');
+  const [testEmail, setTestEmail] = useState('');
   const [note, setNote] = useState('');
   const [license, setLicense] = useState(null);
   const [licenses, setLicenses] = useState([]);
@@ -583,6 +584,23 @@ function AdminPage() {
     }
   }
 
+  async function runTestCheckout(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const checkout = await adminApi('/api/checkout/create-session', {
+        method: 'POST',
+        body: JSON.stringify({ plan: 'test', email: testEmail })
+      });
+      window.location.assign(checkout.redirectUrl);
+    } catch (requestError) {
+      setError(requestError.message);
+      setBusy(false);
+    }
+  }
+
   async function resetHwid(key) {
     setBusy(true);
     setError('');
@@ -643,6 +661,15 @@ function AdminPage() {
         setAuthenticated(false);
         setSecret('');
       }}>Sign out</button>
+      <form className="admin-test-card" onSubmit={runTestCheckout}>
+        <h2>Test $1 Whop Payment</h2>
+        <p className="form-hint">Creates a three-day license after a real payment.</p>
+        <label htmlFor="admin-test-payment-email">Email</label>
+        <input id="admin-test-payment-email" type="email" maxLength="254" required value={testEmail} onChange={(event) => setTestEmail(event.target.value)} />
+        <button className="button button-primary button-full" disabled={busy}>
+          {busy ? 'Working…' : 'Run $1 Test Checkout'}
+        </button>
+      </form>
       <form className="admin-test-card" onSubmit={generateLicense}>
         <h2>Create License Key</h2>
         <label htmlFor="admin-license-duration">Duration</label>

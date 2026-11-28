@@ -17,7 +17,7 @@ import {
 } from './license.js';
 import { checkLimits, InMemoryRateLimiter } from './rate-limit.js';
 import { createApiOriginMiddleware } from './request-security.js';
-import { createPaymentHandlers, PaymentError } from './payments.js';
+import { authorizeTestCheckout, createPaymentHandlers, PaymentError } from './payments.js';
 import { createLicenseProxyHeaders } from './license-proxy.js';
 import { AdminError, createAdminHandlers } from './admin.js';
 import { productConfig } from './productConfig.js';
@@ -262,6 +262,7 @@ app.use(cookieParser());
 app.post(
   '/api/checkout/create-session',
   rateLimitByIp('whop-checkout', 20, 60 * 1000),
+  authorizeTestCheckout(adminHandlers.authorize),
   asyncHandler(paymentHandlers.createCheckoutSession)
 );
 app.get(

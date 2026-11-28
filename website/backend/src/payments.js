@@ -10,11 +10,12 @@ const WHOP_PLAN_ENV = Object.freeze({
   '1m': 'WHOP_PLAN_1M',
   '6m': 'WHOP_PLAN_6M',
   '9m': 'WHOP_PLAN_9M',
-  '1y': 'WHOP_PLAN_1Y'
+  '1y': 'WHOP_PLAN_1Y',
+  test: 'WHOP_PLAN_TEST'
 });
 
-export const CHECKOUT_TIERS = Object.freeze(
-  Object.fromEntries(
+export const CHECKOUT_TIERS = Object.freeze({
+  ...Object.fromEntries(
     productConfig.plans.map((plan) => [
       plan.id,
       Object.freeze({
@@ -23,8 +24,9 @@ export const CHECKOUT_TIERS = Object.freeze(
         title: plan.title
       })
     ])
-  )
-);
+  ),
+  test: Object.freeze({ amount: 1, currency: 'USD', days: 3 })
+});
 
 export class PaymentError extends Error {
   constructor(status, message) {
@@ -287,11 +289,11 @@ function fulfillFinishedPayment(db, order, paymentId, providerEventId) {
     }
 
     const tier = CHECKOUT_TIERS[currentOrder.tier];
-    if (!tier || !Object.hasOwn(TIERS, tier.licenseTier)) {
+    if (!tier || (!tier.days && !Object.hasOwn(TIERS, tier.licenseTier))) {
       throw new Error(`Checkout order ${currentOrder.order_id} contains an invalid tier`);
     }
     const licenseKey = generateLicenseKey();
-    const expiresAt = addDays(now, TIERS[tier.licenseTier].days).toISOString();
+    const expiresAt = addDays(now, tier.days || TIERS[tier.licenseTier].days).toISOString();
 
     db.prepare(`
       INSERT INTO licenses (
@@ -310,14 +312,15 @@ function fulfillFinishedPayment(db, order, paymentId, providerEventId) {
       INSERT INTO processed_payments (
         payment_provider, provider_event_id, license_key, email,
         is_renewal, email_sent, created_at, order_id, amount, currency
-      ) VALUES ('whop', ?, ?, ?, 0, 0, ?, ?, ?, 'EUR')
+      ) VALUES ('whop', ?, ?, ?, 0, 0, ?, ?, ?, ?)
     `).run(
       providerEventId,
       licenseKey,
       currentOrder.email,
       timestamp,
       currentOrder.order_id,
-      currentOrder.expected_amount_eur
+      currentOrder.expected_amount_eur,
+      currentOrder.currency
     );
     db.prepare(`
       UPDATE checkout_orders
@@ -347,6 +350,15 @@ function callbackOk(response) {
   response.status(200).type('text/plain').send('OK');
 }
 
+export function authorizeTestCheckout(adminAuthorize) {
+  return (request, response, next) => {
+    if (request.body?.plan === 'test' || request.body?.tier === 'test') {
+      return adminAuthorize(request, response, next);
+    }
+    return next();
+  };
+}
+
 export function createPaymentHandlers({
   db,
   sendEmail,
@@ -361,7 +373,11 @@ export function createPaymentHandlers({
   return {
     async createCheckoutSession(request, response) {
       const email = normalizeEmail(request.body?.email);
-      const tier = typeof request.body?.tier === 'string' ? request.body.tier : '';
+      const { plan, tier: requestedTier } = request.body || {};
+      if (plan !== undefined && requestedTier !== undefined && plan !== requestedTier) {
+        throw new PaymentError(400, 'Choose a valid license tier.');
+      }
+      const tier = typeof plan === 'string' ? plan : typeof requestedTier === 'string' ? requestedTier : '';
       const checkoutTier = Object.hasOwn(CHECKOUT_TIERS, tier) ? CHECKOUT_TIERS[tier] : null;
       const planEnv = Object.hasOwn(WHOP_PLAN_ENV, tier) ? WHOP_PLAN_ENV[tier] : null;
       const planId = planEnv && typeof whopPlans[planEnv] === 'string'
@@ -390,8 +406,8 @@ export function createPaymentHandlers({
         INSERT INTO checkout_orders (
           order_id, email, tier, expected_amount_eur, currency,
           status, provider_status, email_status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 'EUR', 'pending', 'created', 'unsent', ?, ?)
-      `).run(merchantOrderId, email, tier, checkoutTier.amount, now, now);
+        ) VALUES (?, ?, ?, ?, ?, 'pending', 'created', 'unsent', ?, ?)
+      `).run(merchantOrderId, email, tier, checkoutTier.amount, checkoutTier.currency || 'EUR', now, now);
 
       const data = await whopRequest(fetchImpl, {
         method: 'POST',
