@@ -7,12 +7,14 @@ import { randomInt, createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createEmailSender, licenseEmail, loginCodeEmail } from './email.js';
+import { createEmailSender, licenseEmail, loginCodeEmail, trialLicenseEmail } from './email.js';
 import { openLicenseDatabase } from './database.js';
 import {
   createAdminTestKeyHandler,
+  createVerifiedAccount,
   licenseReference,
   normalizeEmail,
+  normalizeContactEmail,
   referencesMatch
 } from './license.js';
 import { checkLimits, InMemoryRateLimiter } from './rate-limit.js';
@@ -75,11 +77,12 @@ for (const [name, value] of [
 const db = openLicenseDatabase(resolve(websiteRoot, databasePath));
 const sendEmail = createEmailSender();
 void sendEmail.verify();
+const installerPath = resolve(websiteRoot, 'download', 'HooligansBot-Setup.exe');
 const paymentHandlers = createPaymentHandlers({
   db,
   sendEmail,
   frontendUrl,
-  installerPath: resolve(websiteRoot, 'download', 'HooligansBot-Setup.exe')
+  installerPath
 });
 const limiter = new InMemoryRateLimiter();
 const adminHandlers = createAdminHandlers({ db, limiter });
@@ -306,8 +309,8 @@ app.post(
   }
 );
 app.post('/api/account/request-login', asyncHandler(async (request, response) => {
-  const email = normalizeEmail(request.body?.email);
-  const normalizedForLimit = email || 'invalid-address';
+  const email = normalizeContactEmail(request.body?.email);
+  const normalizedForLimit = normalizeEmail(email) || 'invalid-address';
   const limits = checkLimits(
     limiter,
     'request-login',
@@ -321,36 +324,30 @@ app.post('/api/account/request-login', asyncHandler(async (request, response) =>
     return;
   }
 
-  if (email) {
-    const ownsLicense = db.prepare(
-      'SELECT 1 FROM licenses WHERE lower(email) = ? LIMIT 1'
-    ).get(email);
-
-    if (ownsLicense) {
-      const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-      const now = new Date();
-      db.prepare(`
-        INSERT INTO login_codes (email, code_hash, expires_at, attempts, created_at)
-        VALUES (?, ?, ?, 0, ?)
-        ON CONFLICT(email) DO UPDATE SET
-          code_hash = excluded.code_hash,
-          expires_at = excluded.expires_at,
-          attempts = 0,
-          created_at = excluded.created_at
-      `).run(email, codeHash(email, code), new Date(now.getTime() + 10 * 60 * 1000).toISOString(), now.toISOString());
-      await sendEmail({ to: email, ...loginCodeEmail(code) });
-    }
+  if (email && normalizeEmail(email)) {
+    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    const now = new Date();
+    db.prepare(`
+      INSERT INTO login_codes (email, code_hash, expires_at, attempts, created_at)
+      VALUES (?, ?, ?, 0, ?)
+      ON CONFLICT(email) DO UPDATE SET
+        code_hash = excluded.code_hash,
+        expires_at = excluded.expires_at,
+        attempts = 0,
+        created_at = excluded.created_at
+    `).run(email, codeHash(email, code), new Date(now.getTime() + 10 * 60 * 1000).toISOString(), now.toISOString());
+    await sendEmail({ to: email, ...loginCodeEmail(code) });
   }
 
   response.status(202).json({
-    message: `If this email has ${productConfig.productName}, a sign-in code will arrive shortly.`
+    message: 'If this email is valid, a sign-in code will arrive shortly.'
   });
 }));
 
 app.post('/api/account/login', asyncHandler(async (request, response) => {
-  const email = normalizeEmail(request.body?.email);
+  const email = normalizeContactEmail(request.body?.email);
   const code = typeof request.body?.code === 'string' ? request.body.code.trim() : '';
-  const normalizedForLimit = email || 'invalid-address';
+  const normalizedForLimit = normalizeEmail(email) || 'invalid-address';
   const limits = checkLimits(
     limiter,
     'account-login',
@@ -363,7 +360,7 @@ app.post('/api/account/login', asyncHandler(async (request, response) => {
     response.status(429).json({ error: 'Too many attempts. Please try again later.' });
     return;
   }
-  if (!email || !/^\d{6}$/.test(code)) {
+  if (!email || !normalizeEmail(email) || !/^\d{6}$/.test(code)) {
     throw new HttpError(400, 'Enter a valid email address and six-digit code.');
   }
 
@@ -383,13 +380,30 @@ app.post('/api/account/login', asyncHandler(async (request, response) => {
   }
 
   db.prepare('DELETE FROM login_codes WHERE email = ?').run(email);
+  createVerifiedAccount(db, email);
   const token = jwt.sign({ email }, jwtSecret, {
     expiresIn: '1h',
     issuer: productConfig.jwtIssuer,
     audience: productConfig.jwtAudience
   });
   response.cookie(sessionCookieName, token, sessionOptions);
-  response.json({ email });
+  const pendingTrial = db.prepare(`
+    SELECT licenses."key" AS license_key, licenses.expires_at
+    FROM users JOIN licenses ON licenses.email = users.email AND licenses.plan = 'trial'
+    WHERE users.email = ? AND users.trial_claimed = 1 AND users.trial_email_sent = 0
+    LIMIT 1
+  `).get(email);
+  let trialEmailDeliveryFailed = false;
+  if (pendingTrial) {
+    try {
+      await sendEmail({ to: email, ...trialLicenseEmail(pendingTrial.license_key, pendingTrial.expires_at) });
+      db.prepare('UPDATE users SET trial_email_sent = 1 WHERE email = ?').run(email);
+    } catch {
+      console.error('Trial welcome email delivery failed.');
+      trialEmailDeliveryFailed = true;
+    }
+  }
+  response.json({ email, trialEmailDeliveryFailed });
 }));
 
 app.post('/api/account/logout', authorize, (request, response) => {
@@ -399,18 +413,22 @@ app.post('/api/account/logout', authorize, (request, response) => {
 
 app.get('/api/account/licenses', authorize, (request, response) => {
   const rows = db.prepare(`
-    SELECT "key", status, expires_at, created_at, activated_at, activation_count
+    SELECT "key", status, expires_at, created_at, activated_at, activation_count, plan
     FROM licenses
     WHERE lower(email) = ?
     ORDER BY created_at DESC
   `).all(request.account.email);
 
+  response.set('Cache-Control', 'no-store');
   response.json({
+    email: request.account.email,
     licenses: rows.map((row) => {
       const compactKey = row.key.replace(/-/g, '');
       return {
         licenseRef: licenseReference(row.key, jwtSecret),
         maskedKey: `****-****-****-*${compactKey.slice(-4)}`,
+        ...(row.plan === 'trial' ? { key: row.key } : {}),
+        plan: row.plan,
         status: row.status,
         expiresAt: row.expires_at,
         createdAt: row.created_at,
@@ -418,6 +436,22 @@ app.get('/api/account/licenses', authorize, (request, response) => {
         activationCount: row.activation_count
       };
     })
+  });
+});
+
+app.get('/api/account/download', authorize, (request, response, next) => {
+  const active = db.prepare(`
+    SELECT 1 FROM licenses
+    WHERE lower(email) = ? AND status IN ('active', 'suspicious')
+      AND plan IN ('paid', 'trial') AND julianday(expires_at) > julianday('now')
+    LIMIT 1
+  `).get(request.account.email);
+  if (!active) {
+    throw new HttpError(403, 'An active license is required to download setup.exe.');
+  }
+  response.set('Cache-Control', 'private, no-store');
+  response.download(resolve(websiteRoot, 'downloads', 'setup.exe'), 'setup.exe', (error) => {
+    if (error) next(error);
   });
 });
 
@@ -446,6 +480,10 @@ app.post('/api/account/reset-hwid', authorize, (request, response) => {
 
   const now = new Date();
   const reset = db.transaction(() => {
+    const license = db.prepare('SELECT plan FROM licenses WHERE "key" = ?').get(key);
+    if (license?.plan === 'trial') {
+      throw new HttpError(403, 'Device reset is only available on paid plans.');
+    }
     const previous = db.prepare(
       'SELECT reset_at FROM hwid_resets WHERE license_key = ?'
     ).get(key);
@@ -504,6 +542,7 @@ app.use((error, request, response, next) => {
   response.status(500).json({ error: 'The request could not be completed. Please try again.' });
 });
 
-app.listen(port, () => {
+export const server = app.listen(port, () => {
   console.log(`${productConfig.brandName} website backend listening on port ${port}`);
 });
+server.once('close', () => db.close());

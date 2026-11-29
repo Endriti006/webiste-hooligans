@@ -444,7 +444,7 @@ test('does not recover an order without a valid plan and email', async (context)
   assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 0);
 });
 
-test('Gmail webhook logs the HTTP status and full failure response', async (context) => {
+test('Gmail webhook logs the HTTP status without the failure response', async (context) => {
   const log = context.mock.method(console, 'error', () => {});
   const body = 'failure details\n' + 'x'.repeat(5000);
   const sendEmail = createEmailSender('', '', {
@@ -452,9 +452,8 @@ test('Gmail webhook logs the HTTP status and full failure response', async (cont
     fetchImplementation: async () => new Response(body, { status: 503 })
   });
   await assert.rejects(sendEmail({ to: 'buyer@example.com', subject: 'Test', text: 'Test' }), /HTTP 503/);
-  assert.ok(log.mock.calls.some((call) =>
-    call.arguments[0].includes('HTTP 503') && call.arguments[1] === body
-  ));
+  assert.ok(log.mock.calls.some((call) => call.arguments[0].includes('HTTP 503')));
+  assert.ok(log.mock.calls.every((call) => !call.arguments.includes(body)));
 });
 
 test('successful webhook issues one license and email for duplicate event IDs and order IDs', async (context) => {

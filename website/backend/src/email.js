@@ -54,26 +54,23 @@ export function createEmailSender(
   const sendEmail = async function sendEmail({ to, subject, text, html }) {
     const webhookUrl = gmailWebhookUrl?.trim();
     if (webhookUrl) {
+      let response;
       try {
-        const response = await fetchImplementation(webhookUrl, {
+        response = await fetchImplementation(webhookUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ to, subject, html, text }),
           redirect: 'follow'
         });
-        if (!response.ok) {
-          const responseText = await response.text();
-          console.error(`[Mailer] Gmail Webhook returned HTTP ${response.status}; response body:`, responseText);
-          throw new Error(
-            `Gmail webhook returned HTTP ${response.status}${responseText ? `: ${responseText}` : ''}`
-          );
-        }
-        console.log(`[Mailer] Gmail Webhook email sent to: ${to}`);
-        return { status: response.status };
-      } catch (error) {
-        console.error('[Mailer] Gmail Webhook Error:', error);
-        throw error;
+      } catch {
+        throw new Error('Gmail webhook delivery failed.');
       }
+      if (!response.ok) {
+        console.error(`[Mailer] Gmail webhook returned HTTP ${response.status}.`);
+        throw new Error(`Gmail webhook returned HTTP ${response.status}`);
+      }
+      console.log(`[Mailer] Gmail Webhook email sent to: ${to}`);
+      return { status: response.status };
     }
 
     const user = smtpUser?.trim() || '';
@@ -95,9 +92,9 @@ export function createEmailSender(
           text,
           html
         });
-      } catch (error) {
-        console.error('[Mailer] SMTP Error:', error);
-        throw error;
+      } catch {
+        console.error('[Mailer] SMTP delivery failed.');
+        throw new Error('SMTP delivery failed.');
       }
     }
 
@@ -115,19 +112,24 @@ export function createEmailSender(
       to
     );
     resend ||= new Resend(configuredApiKey);
-    const { data, error } = await resend.emails.send({
-      from: configuredFrom,
-      to,
-      subject,
-      text,
-      html
-    });
-
-    if (error) {
-      throw new Error(`Email provider rejected the message: ${error.message}`);
+    let delivery;
+    try {
+      delivery = await resend.emails.send({
+        from: configuredFrom,
+        to,
+        subject,
+        text,
+        html
+      });
+    } catch {
+      throw new Error('Email provider delivery failed.');
     }
 
-    return data;
+    if (delivery.error) {
+      throw new Error('Email provider rejected the message.');
+    }
+
+    return delivery.data;
   };
   sendEmail.verify = async () => {
     if (gmailWebhookUrl?.trim()) {
@@ -163,6 +165,16 @@ export function licenseEmail(key, isRenewal) {
     subject: productConfig.email.licenseSubject(isRenewal),
     text: productConfig.email.licenseText(key),
     html: productConfig.email.licenseHtml(safeKey)
+  };
+}
+
+export function trialLicenseEmail(key, expiresAt) {
+  const safeKey = escapeHtml(key);
+  const safeExpiry = escapeHtml(expiresAt);
+  return {
+    subject: `Your ${productConfig.brandName} 3-day free trial`,
+    text: `Welcome! Your 3-day trial key is ${key}. It expires at ${expiresAt}. Keep your key private.`,
+    html: `<p>Welcome! Your 3-day trial key is:</p><p><strong>${safeKey}</strong></p><p>It expires at ${safeExpiry}. Keep your key private.</p>`
   };
 }
 

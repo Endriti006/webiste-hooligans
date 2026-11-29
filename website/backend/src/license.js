@@ -113,7 +113,7 @@ export function referencesMatch(left, right) {
   return timingSafeEqual(Buffer.from(left, 'hex'), Buffer.from(right, 'hex'));
 }
 
-export function normalizeEmail(value) {
+export function normalizeContactEmail(value) {
   if (typeof value !== 'string') {
     return null;
   }
@@ -124,4 +124,54 @@ export function normalizeEmail(value) {
   }
 
   return email;
+}
+
+export function normalizeEmail(value) {
+  const email = normalizeContactEmail(value);
+  if (!email) return null;
+
+  let [local, domain] = email.split('@');
+  local = local.split('+', 1)[0];
+  if (domain === 'gmail.com' || domain === 'googlemail.com') {
+    local = local.replace(/\./g, '');
+    domain = 'gmail.com';
+  }
+  return local ? `${local}@${domain}` : null;
+}
+
+export function createVerifiedAccount(db, email, now = new Date()) {
+  const canonicalEmail = normalizeEmail(email);
+  if (!canonicalEmail || normalizeContactEmail(email) !== email) {
+    throw new TypeError('A valid normalized contact email is required.');
+  }
+
+  return db.transaction(() => {
+    const createdAt = now.toISOString();
+    const created = db.prepare(`
+      INSERT INTO users (email, canonical_email, created_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(email) DO NOTHING
+    `).run(email, canonicalEmail, createdAt);
+    if (!created.changes) return null;
+
+    const claimed = db.prepare('SELECT 1 FROM trials WHERE canonical_email = ?').get(canonicalEmail);
+    if (claimed) return null;
+    const existing = db.prepare('SELECT email FROM licenses WHERE email IS NOT NULL').all();
+    if (existing.some((row) => normalizeEmail(row.email) === canonicalEmail)) {
+      return null;
+    }
+
+    const licenseKey = generateLicenseKey();
+    const expiresAt = addDays(now, 3).toISOString();
+    db.prepare(`
+      INSERT INTO licenses ("key", status, expires_at, created_at, email, plan)
+      VALUES (?, 'active', ?, ?, ?, 'trial')
+    `).run(licenseKey, expiresAt, createdAt, email);
+    db.prepare(`
+      INSERT INTO trials (canonical_email, license_key, claimed_at)
+      VALUES (?, ?, ?)
+    `).run(canonicalEmail, licenseKey, createdAt);
+    db.prepare('UPDATE users SET trial_claimed = 1 WHERE email = ?').run(email);
+    return { licenseKey, expiresAt };
+  }).immediate();
 }

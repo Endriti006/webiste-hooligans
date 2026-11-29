@@ -1,9 +1,11 @@
 import base64
 import importlib.util
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 from Crypto.Hash import SHA256
@@ -45,13 +47,13 @@ def license_service(tmp_path, monkeypatch):
         yield module, client, signing_key
 
 
-def _add_license(module, key=LICENSE_KEY, *, hwid=None, status="active", expires=None):
+def _add_license(module, key=LICENSE_KEY, *, hwid=None, status="active", expires=None, plan="paid"):
     now = datetime.now(timezone.utc)
     expires_at = expires or now + timedelta(days=2)
     with closing(module.db()) as conn:
         conn.execute(
-            'INSERT INTO licenses ("key", hwid, status, expires_at, created_at) VALUES (?,?,?,?,?)',
-            (key, hwid, status, expires_at.isoformat(), now.isoformat()),
+            'INSERT INTO licenses ("key", hwid, status, expires_at, created_at, plan) VALUES (?,?,?,?,?,?)',
+            (key, hwid, status, expires_at.isoformat(), now.isoformat(), plan),
         )
         conn.commit()
 
@@ -98,6 +100,82 @@ def test_activation_binds_first_hwid_and_signs_nonce_and_payload(license_service
     assert row["blocked_attempts"] == 1
     assert row["last_blocked_hwid"] == "PC-B"
     assert row["last_blocked_at"]
+
+def test_trial_device_cannot_activate_a_different_trial(license_service):
+    module, client, signing_key = license_service
+    second_key = "SECOND-TRIAL-TEST-KEY"
+    expiry = datetime.now(timezone.utc) + timedelta(days=3)
+    _add_license(module, expires=expiry, plan="trial")
+    _add_license(module, key=second_key, expires=expiry, plan="trial")
+
+    first = client.post("/api/activate", json={"key": LICENSE_KEY, "hwid": "pc-a", "nonce": "n"})
+    assert first.status_code == 200
+    body = first.json()
+    assert datetime.fromisoformat(body["expires_at"]) == expiry.replace(microsecond=expiry.microsecond // 1000 * 1000)
+    payload = f"{LICENSE_KEY}|PC-A|{body['expires_at']}|{body['issued_at']}|n".encode()
+    pkcs1_15.new(signing_key.publickey()).verify(
+        SHA256.new(payload), base64.b64decode(body["token"])
+    )
+    assert client.post("/api/check", json={"key": LICENSE_KEY, "hwid": "PC-A"}).status_code == 200
+    refused = client.post("/api/activate", json={"key": second_key, "hwid": "PC-A"})
+    assert refused.status_code == 403
+    assert refused.json()["detail"] == (
+        "A free trial has already been used on this device. Please upgrade to a paid plan."
+    )
+    assert client.post("/api/activate", json={"key": second_key, "hwid": "PC-B"}).status_code == 200
+    with closing(module.db()) as conn:
+        assert conn.execute("SELECT count(*) FROM trial_devices").fetchone()[0] == 2
+        assert conn.execute("SELECT count(*) FROM request_log WHERE key IN (?, ?)", (LICENSE_KEY, second_key)).fetchone()[0] == 0
+
+def test_concurrent_trial_claims_for_one_device_are_atomic(license_service):
+    module, _, _ = license_service
+    second_key = "SECOND-TRIAL-TEST-KEY"
+    _add_license(module, plan="trial")
+    _add_license(module, key=second_key, plan="trial")
+    barrier = Barrier(2)
+
+    def activate(key):
+        with TestClient(module.app) as client:
+            barrier.wait(timeout=10)
+            return client.post("/api/activate", json={"key": key, "hwid": "PC-A"})
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        responses = list(executor.map(activate, (LICENSE_KEY, second_key)))
+    assert sorted(response.status_code for response in responses) == [200, 403]
+    denied = next(response for response in responses if response.status_code == 403)
+    assert denied.json()["detail"] == (
+        "A free trial has already been used on this device. Please upgrade to a paid plan."
+    )
+    with closing(module.db()) as conn:
+        assert conn.execute("SELECT count(*) FROM trial_devices").fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM licenses WHERE hwid = 'PC-A'").fetchone()[0] == 1
+
+def test_trial_cannot_move_after_a_direct_binding_reset(license_service):
+    module, client, _ = license_service
+    _add_license(module, plan="trial")
+    assert client.post("/api/activate", json={"key": LICENSE_KEY, "hwid": "PC-A"}).status_code == 200
+    with closing(module.db()) as conn:
+        conn.execute('UPDATE licenses SET hwid = NULL WHERE "key" = ?', (LICENSE_KEY,))
+        conn.commit()
+    refused = client.post("/api/activate", json={"key": LICENSE_KEY, "hwid": "PC-B"})
+    assert refused.status_code == 403
+    assert refused.json()["detail"] == "Device reset is only available on paid plans."
+
+
+def test_admin_cli_rejects_trial_device_reset(license_service, monkeypatch):
+    module, _, _ = license_service
+    _add_license(module, hwid="PC-A", plan="trial")
+    monkeypatch.setenv("LICENSE_DB_PATH", module.DB_PATH)
+    spec = importlib.util.spec_from_file_location(
+        f"license_admin_test_{uuid.uuid4().hex}", Path(__file__).resolve().parents[1] / "admin.py"
+    )
+    admin = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(admin)
+    admin.init_db()
+    with pytest.raises(SystemExit, match="Device reset is only available on paid plans."):
+        admin.reset_hwid(LICENSE_KEY)
+    with closing(module.db()) as conn:
+        assert conn.execute('SELECT hwid FROM licenses WHERE "key" = ?', (LICENSE_KEY,)).fetchone()[0] == "PC-A"
 
 
 def test_license_schema_includes_payment_and_activation_metadata(license_service):

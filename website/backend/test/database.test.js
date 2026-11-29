@@ -59,7 +59,7 @@ test('database migration adds payment metadata once without replacing the shared
     [
       'key', 'hwid', 'status', 'expires_at', 'created_at', 'activated_at',
       'last_seen_at', 'activation_count', 'note', 'email', 'payment_provider',
-      'provider_event_id', 'blocked_attempts', 'last_blocked_hwid', 'last_blocked_at'
+      'provider_event_id', 'blocked_attempts', 'last_blocked_hwid', 'last_blocked_at', 'plan'
     ]
   );
   const licenseColumns = Object.fromEntries(

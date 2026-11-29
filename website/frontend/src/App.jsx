@@ -118,6 +118,7 @@ function LandingPage() {
         <section className="pricing-intro" id="passes">
           <h1>{storeConfig.hero.heading}</h1>
           <p>{storeConfig.hero.description}</p>
+          <Link className="button button-primary" to="/account">Start 3-Day Free Trial</Link>
         </section>
 
         <section className="plan-grid" aria-label="License plans">
@@ -752,12 +753,14 @@ function AccountPage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [resetting, setResetting] = useState('');
+  const [now, setNow] = useState(Date.now());
 
   async function loadAccount() {
     try {
       const result = await api('/api/account/licenses');
       setLicenses(result.licenses);
-      setAccountEmail(email);
+      setAccountEmail(result.email);
+      setNow(Date.now());
       setError('');
     } catch (loadError) {
       if (loadError.message.includes('sign in') || loadError.message.includes('session')) {
@@ -769,6 +772,11 @@ function AccountPage() {
   }
 
   useEffect(() => { loadAccount(); }, []);
+  useEffect(() => {
+    if (!accountEmail) return undefined;
+    const timer = window.setInterval(() => setNow(Date.now()), 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [accountEmail]);
 
   async function requestCode(event) {
     event.preventDefault();
@@ -794,12 +802,14 @@ function AccountPage() {
     setBusy(true);
     setError('');
     try {
-      await api('/api/account/login', {
+      const result = await api('/api/account/login', {
         method: 'POST',
         body: JSON.stringify({ email, code })
       });
-      setAccountEmail(email);
       await loadAccount();
+      if (result.trialEmailDeliveryFailed) {
+        setMessage('Your trial is ready below, but the welcome email could not be sent.');
+      }
     } catch (loginError) {
       setError(loginError.message);
     } finally {
@@ -824,6 +834,16 @@ function AccountPage() {
     }
   }
 
+  async function copyKey(key) {
+    try {
+      await navigator.clipboard.writeText(key);
+      setMessage('Trial key copied.');
+      setError('');
+    } catch {
+      setError('Could not copy the key. Please select and copy it manually.');
+    }
+  }
+
   async function signOut() {
     await api('/api/account/logout', { method: 'POST' });
     setAccountEmail('');
@@ -838,8 +858,9 @@ function AccountPage() {
       <h1>Your passes,<br /><span>all in one place.</span></h1>
       {!accountEmail ? (
         <section className="account-panel">
-          <h2>{codeSent ? 'Enter your sign-in code' : 'Sign in with email'}</h2>
+          <h2>{codeSent ? 'Enter your sign-in code' : 'Sign in or start your free trial'}</h2>
           <p className="muted">No password needed. We&apos;ll email a one-time code that expires in 10 minutes.</p>
+          <p className="muted">New eligible accounts receive a 3-day free trial after email verification.</p>
           <form onSubmit={codeSent ? signIn : requestCode} className="account-form">
             <label htmlFor="account-email">Email address</label>
             <input id="account-email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} />
@@ -858,28 +879,51 @@ function AccountPage() {
             <div className="license-list">
               {licenses.map((license) => (
                 <article className="license-card" key={license.licenseRef}>
-                  <div className="license-top"><span className={`status-pill ${license.status === 'active' ? 'is-active' : ''}`}>{license.status}</span><span className="license-created">Added {formatDate(license.createdAt)}</span></div>
-                  <code>{license.maskedKey}</code>
+                  <div className="license-top">
+                    <span className={`status-pill ${license.status === 'active' && new Date(license.expiresAt).getTime() > now ? 'is-active' : ''}`}>
+                      {license.plan === 'trial' ? trialRemaining(license.expiresAt, now) : license.status}
+                    </span>
+                    <span className="license-created">Added {formatDate(license.createdAt)}</span>
+                  </div>
+                  <code>{license.key || license.maskedKey}</code>
                   <dl>
                     <div><dt>Expires</dt><dd>{formatDate(license.expiresAt)}</dd></div>
                     <div><dt>Activations</dt><dd>{license.activationCount ?? 0}</dd></div>
                   </dl>
                   <div className="license-actions">
-                    <button className="button button-outline" onClick={() => resetHardware(license.licenseRef)} disabled={resetting === license.licenseRef}>
-                      {resetting === license.licenseRef ? 'Moving…' : 'Move to a new PC'}
-                    </button>
+                    {license.plan === 'trial' ? (
+                      <>
+                        <button className="button button-outline" onClick={() => copyKey(license.key)}>Copy Key</button>
+                        <Link className="button button-outline" to="/#passes">Upgrade to Pro</Link>
+                      </>
+                    ) : (
+                      <button className="button button-outline" onClick={() => resetHardware(license.licenseRef)} disabled={resetting === license.licenseRef}>
+                        {resetting === license.licenseRef ? 'Moving…' : 'Move to a new PC'}
+                      </button>
+                    )}
+                    {['active', 'suspicious'].includes(license.status) && new Date(license.expiresAt).getTime() > now && (
+                      <a className="button button-primary" href="/api/account/download" download="setup.exe">Download setup.exe</a>
+                    )}
                   </div>
                 </article>
               ))}
             </div>
           )}
-          <p className="form-hint">A PC move clears the current device binding. Each license can be moved once every 24 hours.</p>
+          {licenses.some((license) => license.plan !== 'trial') && <p className="form-hint">A PC move clears the current device binding. Each paid license can be moved once every 24 hours.</p>}
         </section>
       )}
       {message && <p className="form-success" role="status">{message}</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
     </main>
   );
+}
+
+function trialRemaining(expiresAt, now) {
+  const hours = Math.ceil((new Date(expiresAt).getTime() - now) / (60 * 60 * 1000));
+  if (hours <= 0) return 'Trial — expired';
+  const days = Math.floor(hours / 24);
+  const remainder = hours % 24;
+  return `Trial — expires in ${days ? `${days} day${days === 1 ? '' : 's'} ` : ''}${remainder ? `${remainder} hour${remainder === 1 ? '' : 's'}` : ''}`.trim();
 }
 
 function formatDate(value) {

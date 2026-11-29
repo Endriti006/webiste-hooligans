@@ -69,7 +69,7 @@ test('email sender reports failed Gmail webhook requests', async () => {
       html: '<p>License</p>',
       text: 'License'
     }),
-    /Gmail webhook returned HTTP 503: temporarily unavailable/
+    /Gmail webhook returned HTTP 503/
   );
 });
 

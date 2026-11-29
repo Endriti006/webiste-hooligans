@@ -76,6 +76,7 @@ def init_db():
                 email TEXT,
                 payment_provider TEXT,
                 provider_event_id TEXT,
+                plan TEXT NOT NULL DEFAULT 'paid',
                 blocked_attempts INTEGER NOT NULL DEFAULT 0,
                 last_blocked_hwid TEXT,
                 last_blocked_at TEXT
@@ -86,6 +87,7 @@ def init_db():
             ("email", "TEXT"),
             ("payment_provider", "TEXT"),
             ("provider_event_id", "TEXT"),
+            ("plan", "TEXT NOT NULL DEFAULT 'paid'"),
             ("blocked_attempts", "INTEGER NOT NULL DEFAULT 0"),
             ("last_blocked_hwid", "TEXT"),
             ("last_blocked_at", "TEXT"),
@@ -93,6 +95,15 @@ def init_db():
         for column, definition in migrations:
             if column not in license_columns:
                 conn.execute(f"ALTER TABLE licenses ADD COLUMN {column} {definition}")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS trial_devices (
+                device_id TEXT PRIMARY KEY,
+                license_key TEXT NOT NULL,
+                claimed_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS trial_devices_license_key "
+                     "ON trial_devices(license_key)")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS request_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -142,7 +153,8 @@ def log_request(ip: str, key: str, hwid: str, result: str):
     with closing(db()) as conn:
         conn.execute(
             "INSERT INTO request_log (ts, ip, key, hwid, result) VALUES (?,?,?,?,?)",
-            (datetime.now(timezone.utc).isoformat(), ip, key, hwid, result),
+            (datetime.now(timezone.utc).isoformat(), ip,
+             hashlib.sha256(key.encode("utf-8")).hexdigest(), hwid, result),
         )
         conn.commit()
 
@@ -221,12 +233,50 @@ def _validate(req: ActivateRequest, request: Request, allow_first_activation: bo
 
         now = datetime.now(timezone.utc)
         expires_at = datetime.fromisoformat(row["expires_at"])
-        if now > expires_at:
+        if now >= expires_at:
             log_request(ip, key, hwid, "expired")
             raise HTTPException(status_code=403, detail="expired")
 
+        if row["plan"] == "trial":
+            if not hwid:
+                raise HTTPException(status_code=403, detail="invalid")
+            if row["hwid"] is None and not allow_first_activation:
+                log_request(ip, key, hwid, "not_activated")
+                raise HTTPException(status_code=403, detail="not activated")
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM licenses WHERE key = ?", (key,)).fetchone()
+            if row is None or row["status"] == "revoked":
+                conn.rollback()
+                raise HTTPException(status_code=403, detail="invalid" if row is None else "revoked")
+            expires_at = datetime.fromisoformat(row["expires_at"])
+            if datetime.now(timezone.utc) >= expires_at:
+                conn.rollback()
+                raise HTTPException(status_code=403, detail="expired")
+            claimed = conn.execute(
+                "SELECT license_key FROM trial_devices WHERE device_id = ?", (hwid,)
+            ).fetchone()
+            if claimed and claimed["license_key"] != key:
+                conn.rollback()
+                raise HTTPException(
+                    status_code=403,
+                    detail="A free trial has already been used on this device. Please upgrade to a paid plan.",
+                )
+            previous_device = conn.execute(
+                "SELECT device_id FROM trial_devices WHERE license_key = ?", (key,)
+            ).fetchone()
+            if previous_device and previous_device["device_id"] != hwid:
+                conn.rollback()
+                raise HTTPException(status_code=403, detail="Device reset is only available on paid plans.")
+            if row["hwid"] is None or row["hwid"] == hwid:
+                conn.execute(
+                    "INSERT OR IGNORE INTO trial_devices (device_id, license_key, claimed_at) "
+                    "VALUES (?, ?, ?)",
+                    (hwid, key, now.isoformat()),
+                )
+
         if row["hwid"] is None:
             if not allow_first_activation:
+                conn.rollback()
                 log_request(ip, key, hwid, "not_activated")
                 raise HTTPException(status_code=403, detail="not activated")
             conn.execute(
@@ -244,15 +294,15 @@ def _validate(req: ActivateRequest, request: Request, allow_first_activation: bo
             )
             conn.execute(
                 "INSERT INTO request_log (ts, ip, key, hwid, result) VALUES (?,?,?,?,?)",
-                (blocked_at, ip, key, hwid, "hwid_mismatch"),
+                (blocked_at, ip, hashlib.sha256(key.encode("utf-8")).hexdigest(), hwid, "hwid_mismatch"),
             )
             blocked_attempts = conn.execute(
                 "SELECT blocked_attempts FROM licenses WHERE key=?", (key,)
             ).fetchone()["blocked_attempts"]
             distinct_hwid_count = conn.execute(
                 "SELECT COUNT(DISTINCT hwid) FROM request_log "
-                "WHERE key=? AND result='hwid_mismatch'",
-                (key,),
+                "WHERE key IN (?, ?) AND result='hwid_mismatch'",
+                (hashlib.sha256(key.encode("utf-8")).hexdigest(), key),
             ).fetchone()[0]
             if blocked_attempts > 5 and distinct_hwid_count >= 3:
                 conn.execute(
@@ -267,7 +317,11 @@ def _validate(req: ActivateRequest, request: Request, allow_first_activation: bo
             conn.commit()
 
         issued_at = str(int(now.timestamp()))
-        expires_str = expires_at.strftime("%Y-%m-%d")
+        expires_str = (
+            expires_at.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            if row["plan"] == "trial"
+            else expires_at.strftime("%Y-%m-%d")
+        )
         payload = f"{key}|{hwid}|{expires_str}|{issued_at}|{nonce}".encode("utf-8")
         token = sign(payload)
 

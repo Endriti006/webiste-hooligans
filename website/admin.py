@@ -47,6 +47,7 @@ def init_db():
                 expires_at TEXT NOT NULL, created_at TEXT NOT NULL, activated_at TEXT,
                 last_seen_at TEXT, activation_count INTEGER NOT NULL DEFAULT 0, note TEXT,
                 email TEXT, payment_provider TEXT, provider_event_id TEXT,
+                plan TEXT NOT NULL DEFAULT 'paid',
                 blocked_attempts INTEGER NOT NULL DEFAULT 0,
                 last_blocked_hwid TEXT, last_blocked_at TEXT
             )
@@ -56,6 +57,7 @@ def init_db():
             ("email", "TEXT"),
             ("payment_provider", "TEXT"),
             ("provider_event_id", "TEXT"),
+            ("plan", "TEXT NOT NULL DEFAULT 'paid'"),
             ("blocked_attempts", "INTEGER NOT NULL DEFAULT 0"),
             ("last_blocked_hwid", "TEXT"),
             ("last_blocked_at", "TEXT"),
@@ -110,9 +112,15 @@ def set_status(key: str, status: str):
 
 def reset_hwid(key: str):
     with closing(db()) as conn:
-        cur = conn.execute("UPDATE licenses SET hwid=NULL, activated_at=NULL WHERE key=?", (key,))
+        cur = conn.execute(
+            "UPDATE licenses SET hwid=NULL, activated_at=NULL WHERE key=? AND plan != 'trial'",
+            (key,),
+        )
         conn.commit()
         if cur.rowcount == 0:
+            row = conn.execute("SELECT plan FROM licenses WHERE key=?", (key,)).fetchone()
+            if row and row["plan"] == "trial":
+                raise SystemExit("Device reset is only available on paid plans.")
             raise SystemExit("no such key")
     print(f"{key}: hwid lock cleared; it will activate on whichever PC uses it next")
 

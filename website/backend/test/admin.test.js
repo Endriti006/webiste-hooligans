@@ -176,6 +176,23 @@ test('admin dashboard resets a license hardware binding', async (context) => {
     method: 'POST',
     headers: { 'x-admin-secret': 'test-admin-secret' }
   });
+
   assert.equal(response.status, 200);
   assert.equal(fixture.db.prepare('SELECT hwid, activated_at FROM licenses WHERE "key" = ?').get(key).hwid, null);
+});
+
+test('admin cannot reset a trial device', async (context) => {
+  const fixture = await adminFixture(context);
+  const key = 'ABCDE-FGHIJ-KLMNO-PQRST';
+  fixture.db.prepare(`
+    INSERT INTO licenses ("key", status, expires_at, created_at, hwid, plan)
+    VALUES (?, 'active', ?, ?, 'PC-123', 'trial')
+  `).run(key, new Date(Date.now() + 86400000).toISOString(), new Date().toISOString());
+  const response = await fixture.request(`/api/admin/licenses/${key}/reset-hwid`, {
+    method: 'POST',
+    headers: { 'x-admin-secret': 'test-admin-secret' }
+  });
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).error, 'Device reset is only available on paid plans.');
+  assert.equal(fixture.db.prepare('SELECT hwid FROM licenses WHERE "key" = ?').get(key).hwid, 'PC-123');
 });

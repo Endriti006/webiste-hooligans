@@ -53,8 +53,33 @@ export function openLicenseDatabase(databasePath) {
       if (!columns.has('last_blocked_at')) {
         db.exec('ALTER TABLE licenses ADD COLUMN last_blocked_at TEXT');
       }
+      if (!columns.has('plan')) {
+        db.exec("ALTER TABLE licenses ADD COLUMN plan TEXT NOT NULL DEFAULT 'paid'");
+      }
 
       db.exec(`
+        CREATE TABLE IF NOT EXISTS users (
+          email TEXT PRIMARY KEY,
+          canonical_email TEXT NOT NULL,
+          trial_claimed INTEGER NOT NULL DEFAULT 0,
+          trial_email_sent INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS users_canonical_email ON users(canonical_email);
+
+        CREATE TABLE IF NOT EXISTS trials (
+          canonical_email TEXT PRIMARY KEY,
+          license_key TEXT NOT NULL UNIQUE,
+          claimed_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS trial_devices (
+          device_id TEXT PRIMARY KEY,
+          license_key TEXT NOT NULL,
+          claimed_at TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS trial_devices_license_key ON trial_devices(license_key);
+
         CREATE TABLE IF NOT EXISTS login_codes (
           email TEXT PRIMARY KEY,
           code_hash TEXT NOT NULL,

@@ -1,4 +1,4 @@
-import { addDays, adminSecretsMatch, generateLicenseKey, normalizeEmail } from './license.js';
+import { addDays, adminSecretsMatch, generateLicenseKey, normalizeContactEmail } from './license.js';
 
 export class AdminError extends Error {
   constructor(status, message) {
@@ -55,7 +55,7 @@ export function createAdminHandlers({
       if (typeof rawEmail !== 'string' || rawEmail.length > 254) {
         throw new AdminError(400, 'Enter a valid email address.');
       }
-      const email = rawEmail.trim() ? normalizeEmail(rawEmail) : null;
+      const email = rawEmail.trim() ? normalizeContactEmail(rawEmail) : null;
       if (rawEmail.trim() && !email) {
         throw new AdminError(400, 'Enter a valid email address.');
       }
@@ -92,6 +92,10 @@ export function createAdminHandlers({
       const key = request.params.key;
       if (typeof key !== 'string' || !/^[A-Z0-9]{5}(?:-[A-Z0-9]{5}){3}$/.test(key)) {
         throw new AdminError(400, 'Enter a valid license key.');
+      }
+      const license = db.prepare('SELECT plan FROM licenses WHERE "key" = ?').get(key);
+      if (license?.plan === 'trial') {
+        throw new AdminError(403, 'Device reset is only available on paid plans.');
       }
       const result = db.prepare(`
         UPDATE licenses SET hwid = NULL, activated_at = NULL

@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { addDays, generateLicenseKey, normalizeEmail, TIERS } from './license.js';
+import { addDays, generateLicenseKey, normalizeContactEmail, TIERS } from './license.js';
 import { licenseEmail } from './email.js';
 import { productConfig } from './productConfig.js';
 
@@ -436,7 +436,7 @@ export function createPaymentHandlers({
 }) {
   return {
     async createCheckoutSession(request, response) {
-      const email = normalizeEmail(request.body?.email);
+      const email = normalizeContactEmail(request.body?.email);
       const { plan, tier: requestedTier } = request.body || {};
       if (plan !== undefined && requestedTier !== undefined && plan !== requestedTier) {
         throw new PaymentError(400, 'Choose a valid license tier.');
@@ -582,7 +582,7 @@ export function createPaymentHandlers({
       }
       const orderId = metadata.orderId;
       let order = checkoutOrder(db, orderId);
-      const email = normalizeEmail(metadata?.email || event.data?.user?.email);
+      const email = normalizeContactEmail(metadata?.email || event.data?.user?.email);
       if (!order) {
         const tier = recoverPlan(event.data, whopPlans);
         if (!tier || !email) {
