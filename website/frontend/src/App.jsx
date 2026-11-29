@@ -364,6 +364,18 @@ function SuccessPage() {
                 <p>Review your license status or move it to a new device from your account. Device resets are available once every 24 hours.</p>
               </div>
             </li>
+            <li>
+              <span className="onboarding-number">04</span>
+              <div className="onboarding-content">
+                <h2>Keyboard shortcuts</h2>
+                <p><strong>F1</strong> — Toggle the bot on/off (it starts on).</p>
+                <p><strong>F2</strong> — Attack police only.</p>
+                <p><strong>F3</strong> — Attack HoolJack, Halloween and zombie police.</p>
+                <p><strong>F4</strong> — Attack police, other eligible NPCs and buses.</p>
+                <p><strong>F5</strong> — Attack buses only.</p>
+                <p><strong>F6</strong> — Skin preview: first go to the skin screen, then go in-game.</p>
+              </div>
+            </li>
           </ol>
         </section>
       )}
