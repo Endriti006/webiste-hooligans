@@ -79,7 +79,6 @@ const paymentHandlers = createPaymentHandlers({
   db,
   sendEmail,
   frontendUrl,
-  backendUrl,
   installerPath: resolve(websiteRoot, 'download', 'HooligansBot-Setup.exe')
 });
 const limiter = new InMemoryRateLimiter();

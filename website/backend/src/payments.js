@@ -508,13 +508,13 @@ export function createPaymentHandlers({
         providerStatus: order.provider_status,
         licenseKey: paid ? order.license_key : null,
         ...(paid ? {
-          downloadUrl: `${assertAbsoluteHttpUrl(backendUrl, 'Checkout download URL is not configured.')}/api/checkout/download?orderId=${encodeURIComponent(order.order_id)}`
+          downloadUrl: `${assertAbsoluteHttpUrl(backendUrl || 'https://nordicui-api.up.railway.app', 'Checkout download URL is not configured.')}/api/checkout/download?order_id=${encodeURIComponent(order.order_id)}`
         } : {})
       });
     },
 
     downloadCheckout(request, response, next) {
-      const orderId = parseOrderId(request.query?.orderId);
+      const orderId = parseOrderId(request.query?.order_id ?? request.query?.orderId);
       const order = checkoutOrder(db, orderId);
       if (!order) {
         throw new PaymentError(404, 'Checkout order not found.');

@@ -353,8 +353,15 @@ function SuccessPage() {
             <li>
               <span className="onboarding-number">02</span>
               <div className="onboarding-content">
-                <h2>Unlock the private registry</h2>
-                <p>Use your access key with the registry instructions delivered in the confirmation email.</p>
+                <h2>Download &amp; install</h2>
+                <p>Download the Windows installer and paste your access key when prompted.</p>
+                <a
+                  className="button button-primary"
+                  href={checkout.downloadUrl || `https://nordicui-api.up.railway.app/api/checkout/download?order_id=${encodeURIComponent(orderId)}`}
+                  download="setup.exe"
+                >
+                  Download setup.exe
+                </a>
               </div>
             </li>
             <li>

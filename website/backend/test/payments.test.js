@@ -27,7 +27,8 @@ const planIds = {
 async function paymentFixture(context, {
   sendEmail,
   fetchImpl,
-  whopPlans = planIds
+  whopPlans = planIds,
+  backendUrl = 'https://api.example.com'
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'nordicui-payments-'));
   const filename = join(directory, 'licenses.db');
@@ -60,7 +61,7 @@ async function paymentFixture(context, {
     whopAccountId: 'biz_test',
     whopPlans,
     frontendUrl: 'https://shop.example.com',
-    backendUrl: 'https://api.example.com',
+    backendUrl,
     installerPath,
     fetchImpl: fetchImpl || (async (url, options) => {
       requests.push({ url, options });
@@ -482,29 +483,46 @@ test('successful webhook issues one license and email for duplicate event IDs an
     status: 'finished',
     providerStatus: 'paid',
     licenseKey: license.key,
-    downloadUrl: `https://api.example.com/api/checkout/download?orderId=${checkout.orderId}`
+    downloadUrl: `https://api.example.com/api/checkout/download?order_id=${checkout.orderId}`
   });
 });
 
 test('download requires a paid order and serves the installer as setup.exe', async (context) => {
   const fixture = await paymentFixture(context);
   const checkout = await createOrder(fixture);
-  const unknown = await fixture.request(`/api/checkout/download?orderId=ord_${'a'.repeat(48)}`);
-  assert.equal(unknown.status, 404);
-  const url = `/api/checkout/download?orderId=${checkout.orderId}`;
-  assert.equal((await fixture.request(url)).status, 403);
+  const urls = ['order_id', 'orderId'].map((param) =>
+    `/api/checkout/download?${param}=${checkout.orderId}`
+  );
+  for (const param of ['order_id', 'orderId']) {
+    const unknown = await fixture.request(`/api/checkout/download?${param}=ord_${'a'.repeat(48)}`);
+    assert.equal(unknown.status, 404);
+  }
+  for (const url of urls) {
+    assert.equal((await fixture.request(url)).status, 403);
+  }
   const pendingStatus = await fixture.request(`/api/checkout/status?order_id=${checkout.orderId}`);
   assert.equal(Object.hasOwn(await pendingStatus.json(), 'downloadUrl'), false);
 
   assert.equal((await fixture.request('/api/webhooks/whop', callbackRequest(checkout))).status, 200);
-  const download = await fixture.request(url);
-  assert.equal(download.status, 200);
-  assert.match(download.headers.get('content-disposition'), /attachment; filename="setup\.exe"/);
-  assert.equal(download.headers.get('cache-control'), 'no-store');
-  assert.equal(await download.text(), 'test installer');
+  for (const url of urls) {
+    const download = await fixture.request(url);
+    assert.equal(download.status, 200);
+    assert.match(download.headers.get('content-disposition'), /attachment; filename="setup\.exe"/);
+    assert.equal(download.headers.get('cache-control'), 'no-store');
+    assert.equal(await download.text(), 'test installer');
+  }
 
   rmSync(fixture.installerPath);
-  assert.equal((await fixture.request(url)).status, 404);
+  assert.equal((await fixture.request(urls[0])).status, 404);
+});
+
+test('paid status uses the production download URL when BACKEND_URL is unavailable', async (context) => {
+  const fixture = await paymentFixture(context, { backendUrl: '' });
+  const checkout = await createOrder(fixture);
+  assert.equal((await fixture.request('/api/webhooks/whop', callbackRequest(checkout))).status, 200);
+  const status = await fixture.request(`/api/checkout/status?order_id=${checkout.orderId}`);
+  const result = await status.json();
+  assert.equal(result.downloadUrl, `https://nordicui-api.up.railway.app/api/checkout/download?order_id=${checkout.orderId}`);
 });
 
 test('non-payment events are acknowledged without issuing a license', async (context) => {
