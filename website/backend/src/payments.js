@@ -260,12 +260,59 @@ function fulfillFinishedPayment(db, order, paymentId, providerEventId) {
       SELECT order_id FROM processed_payments
       WHERE payment_provider = 'whop' AND provider_event_id = ?
     `).get(providerEventId);
-    if (processed) {
-      return { duplicate: true, paymentConflict: processed.order_id !== order.order_id };
+    if (processed && processed.order_id !== order.order_id) {
+      return { duplicate: true, paymentConflict: true };
     }
-    const currentOrder = checkoutOrder(db, order.order_id);
+    let currentOrder = checkoutOrder(db, order.order_id);
+    const previousPayment = db.prepare(`
+      SELECT license_key, email, email_sent, amount, currency
+      FROM processed_payments
+      WHERE payment_provider = 'whop' AND order_id = ?
+      LIMIT 1
+    `).get(order.order_id);
+    if (previousPayment) {
+      if (previousPayment.email !== order.email) {
+        return { duplicate: true, paymentConflict: true };
+      }
+      if (!currentOrder) {
+        if (!db.prepare('SELECT 1 FROM licenses WHERE "key" = ?').get(previousPayment.license_key)) {
+          throw new Error(`Previously issued license is missing for order ${order.order_id}`);
+        }
+        const timestamp = new Date().toISOString();
+        db.prepare(`
+          INSERT INTO checkout_orders (
+            order_id, email, tier, expected_amount_eur, currency, status,
+            provider_status, payment_id, license_key, email_status, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, 'finished', 'paid', ?, ?, ?, ?, ?)
+        `).run(
+          order.order_id, order.email, order.tier, previousPayment.amount,
+          previousPayment.currency, paymentId, previousPayment.license_key,
+          previousPayment.email_sent ? 'sent' : 'failed', timestamp, timestamp
+        );
+      } else if (currentOrder.status !== 'finished') {
+        if (!db.prepare('SELECT 1 FROM licenses WHERE "key" = ?').get(previousPayment.license_key)) {
+          throw new Error(`Previously issued license is missing for order ${order.order_id}`);
+        }
+        db.prepare(`
+          UPDATE checkout_orders
+          SET status = 'finished', provider_status = 'paid', license_key = ?,
+              email_status = ?, updated_at = ?
+          WHERE order_id = ?
+        `).run(previousPayment.license_key, previousPayment.email_sent ? 'sent' : 'failed',
+          new Date().toISOString(), order.order_id);
+      }
+      return { duplicate: true };
+    }
     if (!currentOrder) {
-      return { unknown: true };
+      const tier = CHECKOUT_TIERS[order.tier];
+      const timestamp = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO checkout_orders (
+          order_id, email, tier, expected_amount_eur, currency,
+          status, provider_status, email_status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 'pending', 'created', 'unsent', ?, ?)
+      `).run(order.order_id, order.email, order.tier, tier.amount, tier.currency || 'EUR', timestamp, timestamp);
+      currentOrder = checkoutOrder(db, order.order_id);
     }
     if (currentOrder.status !== 'pending') {
       return {
@@ -348,6 +395,21 @@ function fulfillFinishedPayment(db, order, paymentId, providerEventId) {
 
 function callbackOk(response) {
   response.status(200).type('text/plain').send('OK');
+}
+
+function recoverPlan(data, whopPlans) {
+  const plan = data?.metadata?.plan;
+  if (typeof plan === 'string' && Object.hasOwn(CHECKOUT_TIERS, plan)) {
+    return plan;
+  }
+  const ids = [data?.plan_id, data?.plan?.id, data?.variant_id, data?.variant?.id,
+    typeof data?.plan === 'string' ? data.plan : undefined,
+    typeof data?.variant === 'string' ? data.variant : undefined];
+  const matches = Object.entries(WHOP_PLAN_ENV).filter(([, name]) => {
+    const configured = typeof whopPlans[name] === 'string' ? whopPlans[name].trim() : '';
+    return configured && ids.includes(configured);
+  });
+  return matches.length === 1 ? matches[0][0] : null;
 }
 
 export function authorizeTestCheckout(adminAuthorize) {
@@ -519,13 +581,17 @@ export function createPaymentHandlers({
         return;
       }
       const orderId = metadata.orderId;
-      const order = checkoutOrder(db, orderId);
-      if (!order) {
-        console.warn(`Whop callback references an unknown order: ${orderId}`);
-        throw new PaymentError(404, 'Checkout order not found.');
-      }
+      let order = checkoutOrder(db, orderId);
       const email = normalizeEmail(metadata?.email || event.data?.user?.email);
-      if (metadata?.plan !== order.tier || !email || email !== order.email) {
+      if (!order) {
+        const tier = recoverPlan(event.data, whopPlans);
+        if (!tier || !email) {
+          console.warn(`Cannot recover Whop order ${orderId}: missing or invalid plan or email.`);
+          throw new PaymentError(400, 'Whop callback is missing a valid plan or email.');
+        }
+        order = { order_id: orderId, tier, email };
+        console.warn(`Recovering missing Whop order ${orderId}.`);
+      } else if (metadata?.plan !== order.tier || !email || email !== order.email) {
         console.warn(`Whop callback metadata does not match order ${orderId}.`);
         throw new PaymentError(400, 'Whop callback metadata does not match the order.');
       }
@@ -541,9 +607,6 @@ export function createPaymentHandlers({
       if (fulfillment.paymentConflict) {
         console.warn(`Rejected conflicting Whop callback for ${order.order_id}`);
         throw new PaymentError(409, 'Whop payment conflicts with an existing checkout.');
-      }
-      if (fulfillment.unknown) {
-        throw new PaymentError(404, 'Checkout order not found.');
       }
       if (!fulfillment.duplicate) {
         void dispatchLicenseEmailWithLock({

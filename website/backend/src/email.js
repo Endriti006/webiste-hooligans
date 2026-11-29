@@ -63,6 +63,7 @@ export function createEmailSender(
         });
         if (!response.ok) {
           const responseText = await response.text();
+          console.error(`[Mailer] Gmail Webhook returned HTTP ${response.status}; response body:`, responseText);
           throw new Error(
             `Gmail webhook returned HTTP ${response.status}${responseText ? `: ${responseText}` : ''}`
           );

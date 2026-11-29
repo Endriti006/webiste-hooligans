@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openLicenseDatabase } from '../src/database.js';
+import { createEmailSender } from '../src/email.js';
 import {
   authorizeTestCheckout,
   createPaymentHandlers,
@@ -152,15 +153,20 @@ function callbackRequest(order, {
   timestamp = String(Math.floor(Date.now() / 1000)),
   signature,
   useUserEmail = false,
-  omitMetadata = false
+  omitMetadata = false,
+  omitPlan = false,
+  variantId,
+  planId
 } = {}) {
   const body = JSON.stringify({
     type,
     data: {
       id: `pay-${order.orderId}`,
+      ...(variantId ? { variant_id: variantId } : {}),
+      ...(planId ? { plan: { id: planId } } : {}),
       ...(!omitMetadata ? { metadata: {
         orderId: order.orderId,
-        plan: order.tier,
+        ...(!omitPlan ? { plan: order.tier } : {}),
         ...(useUserEmail ? {} : { email: order.email })
       } } : {}),
       ...(useUserEmail ? { user: { email: order.email } } : {})
@@ -363,10 +369,91 @@ test('verified payment events without a valid order ID are acknowledged without 
   }
   const invalidSignature = callbackRequest(order, { signature: 'v1,invalid' });
   assert.equal((await fixture.request('/api/webhooks/whop', invalidSignature)).status, 401);
-  const unknownOrder = callbackRequest({ ...order, orderId: `ord_${'a'.repeat(48)}` });
-  assert.equal((await fixture.request('/api/webhooks/whop', unknownOrder)).status, 404);
   assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 0);
   assert.equal(fixture.emails.length, 0);
+});
+
+test('recovers a lost pending order and fulfills duplicate webhooks once', async (context) => {
+  const fixture = await paymentFixture(context);
+  const checkout = await createOrder(fixture, '9m');
+  fixture.db.prepare('DELETE FROM checkout_orders WHERE order_id = ?').run(checkout.orderId);
+  const request = callbackRequest(checkout);
+  const responses = await Promise.all([
+    fixture.request('/api/webhooks/whop', request),
+    fixture.request('/api/webhooks/whop', request),
+    fixture.request('/api/webhooks/whop', callbackRequest(checkout, { webhookId: 'msg-recovery-retry' }))
+  ]);
+  assert.deepEqual(responses.map((response) => response.status), [200, 200, 200]);
+  await new Promise((resolve) => setImmediate(resolve));
+  const order = fixture.db.prepare(`
+    SELECT status, provider_status, email, tier, license_key, email_status
+    FROM checkout_orders WHERE order_id = ?
+  `).get(checkout.orderId);
+  assert.equal(order.status, 'finished');
+  assert.equal(order.provider_status, 'paid');
+  assert.equal(order.email, checkout.email);
+  assert.equal(order.tier, '9m');
+  assert.equal(order.email_status, 'sent');
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 1);
+  assert.equal(fixture.emails.length, 1);
+  assert.match(fixture.emails[0].text, new RegExp(order.license_key));
+
+  fixture.db.prepare('DELETE FROM checkout_orders WHERE order_id = ?').run(checkout.orderId);
+  assert.equal((await fixture.request('/api/webhooks/whop', request)).status, 200);
+  assert.equal((await fixture.request('/api/webhooks/whop', callbackRequest(checkout, {
+    webhookId: 'msg-after-order-loss'
+  }))).status, 200);
+  const restored = fixture.db.prepare('SELECT license_key, status, email_status FROM checkout_orders WHERE order_id = ?')
+    .get(checkout.orderId);
+  assert.deepEqual(restored, { license_key: order.license_key, status: 'finished', email_status: 'sent' });
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 1);
+  assert.equal(fixture.emails.length, 1);
+});
+
+test('recovers plan and email from Whop payment details when metadata is missing them', async (context) => {
+  const fixture = await paymentFixture(context);
+  for (const [index, [tier, id]] of Object.entries([
+    ['1m', planIds.WHOP_PLAN_1M], ['6m', planIds.WHOP_PLAN_6M],
+    ['9m', planIds.WHOP_PLAN_9M], ['1y', planIds.WHOP_PLAN_1Y],
+    ['test', planIds.WHOP_PLAN_TEST]
+  ])) {
+    const order = { orderId: `ord_${String(Number(index) + 1).repeat(48)}`, tier, email: 'buyer@example.com' };
+    const request = callbackRequest(order, {
+      omitPlan: true,
+      useUserEmail: true,
+      ...(Number(index) % 2 ? { planId: id } : { variantId: id })
+    });
+    assert.equal((await fixture.request('/api/webhooks/whop', request)).status, 200);
+    const stored = fixture.db.prepare('SELECT tier, email, status FROM checkout_orders WHERE order_id = ?').get(order.orderId);
+    assert.deepEqual(stored, { tier, email: order.email, status: 'finished' });
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 5);
+  assert.equal(fixture.emails.length, 5);
+});
+
+test('does not recover an order without a valid plan and email', async (context) => {
+  const fixture = await paymentFixture(context);
+  const order = { orderId: `ord_${'a'.repeat(48)}`, tier: '1m', email: 'buyer@example.com' };
+  const missingPlan = callbackRequest(order, { omitPlan: true, variantId: 'plan_unknown' });
+  assert.equal((await fixture.request('/api/webhooks/whop', missingPlan)).status, 400);
+  const missingEmail = callbackRequest({ ...order, email: '' });
+  assert.equal((await fixture.request('/api/webhooks/whop', missingEmail)).status, 400);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM checkout_orders').get().count, 0);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM licenses').get().count, 0);
+});
+
+test('Gmail webhook logs the HTTP status and full failure response', async (context) => {
+  const log = context.mock.method(console, 'error', () => {});
+  const body = 'failure details\n' + 'x'.repeat(5000);
+  const sendEmail = createEmailSender('', '', {
+    gmailWebhookUrl: 'https://mail.example.test',
+    fetchImplementation: async () => new Response(body, { status: 503 })
+  });
+  await assert.rejects(sendEmail({ to: 'buyer@example.com', subject: 'Test', text: 'Test' }), /HTTP 503/);
+  assert.ok(log.mock.calls.some((call) =>
+    call.arguments[0].includes('HTTP 503') && call.arguments[1] === body
+  ));
 });
 
 test('successful webhook issues one license and email for duplicate event IDs and order IDs', async (context) => {
