@@ -78,7 +78,9 @@ void sendEmail.verify();
 const paymentHandlers = createPaymentHandlers({
   db,
   sendEmail,
-  frontendUrl
+  frontendUrl,
+  backendUrl,
+  installerPath: resolve(websiteRoot, 'download', 'HooligansBot-Setup.exe')
 });
 const limiter = new InMemoryRateLimiter();
 const adminHandlers = createAdminHandlers({ db, limiter });
@@ -269,6 +271,11 @@ app.get(
   '/api/checkout/status',
   rateLimitByIp('whop-checkout-status', 60, 60 * 1000),
   paymentHandlers.getCheckoutStatus
+);
+app.get(
+  '/api/checkout/download',
+  rateLimitByIp('checkout-download', 60, 60 * 1000),
+  paymentHandlers.downloadCheckout
 );
 app.post(
   '/api/admin/create-test-key',

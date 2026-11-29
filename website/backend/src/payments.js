@@ -367,6 +367,8 @@ export function createPaymentHandlers({
   whopAccountId = process.env.WHOP_ACCOUNT_ID?.trim() || '',
   whopPlans = process.env,
   frontendUrl = '',
+  backendUrl = process.env.BACKEND_URL?.trim() || '',
+  installerPath,
   fetchImpl = globalThis.fetch,
   sleep
 }) {
@@ -437,10 +439,38 @@ export function createPaymentHandlers({
       if (!order) {
         throw new PaymentError(404, 'Checkout order not found.');
       }
+      const paid = order.status === 'finished';
+      response.set('Cache-Control', 'no-store');
       response.json({
         status: order.status,
         providerStatus: order.provider_status,
-        licenseKey: order.status === 'finished' ? order.license_key : null
+        licenseKey: paid ? order.license_key : null,
+        ...(paid ? {
+          downloadUrl: `${assertAbsoluteHttpUrl(backendUrl, 'Checkout download URL is not configured.')}/api/checkout/download?orderId=${encodeURIComponent(order.order_id)}`
+        } : {})
+      });
+    },
+
+    downloadCheckout(request, response, next) {
+      const orderId = parseOrderId(request.query?.orderId);
+      const order = checkoutOrder(db, orderId);
+      if (!order) {
+        throw new PaymentError(404, 'Checkout order not found.');
+      }
+      if (order.status !== 'finished') {
+        throw new PaymentError(403, 'Payment has not been completed.');
+      }
+      if (!installerPath) {
+        throw new PaymentError(404, 'Setup file not found.');
+      }
+      response.set('Cache-Control', 'no-store');
+      response.download(installerPath, 'setup.exe', (error) => {
+        if (!error) return;
+        if (!response.headersSent && error.code === 'ENOENT') {
+          next(new PaymentError(404, 'Setup file not found.'));
+          return;
+        }
+        next(error);
       });
     },
 

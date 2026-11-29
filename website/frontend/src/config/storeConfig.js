@@ -103,7 +103,7 @@ const profiles = {
       businessName: 'Company / Individual Business Name',
       registrationNumber: 'Registration Number (ARBK)',
       address: 'Registered Address',
-      supportEmail: 'support@nordicui-studio.com',
+      supportEmail: 'nordic.uistudio@gmail.com',
       supportPhone: 'Support Phone'
     },
     faqs: [
@@ -138,7 +138,7 @@ const profiles = {
           ['Permitted use', 'You may use the supplied templates and components in your own commercial or personal end products. You may not resell, redistribute, sublicense, share, or publish the original kits, source files, or registry access as a competing product.'],
           ['Accounts and activation', 'Keep your license key private. Each license is bound to one device, and the current binding can be cleared from your account no more than once every 24 hours. You are responsible for account and device security.'],
           ['Payments and availability', 'Whop processes card and wallet payment details under its checkout terms. We may maintain, improve, or update the digital assets while continuing to honor valid licenses and mandatory consumer rights.'],
-          ['Questions', 'Contact support@nordicui-studio.com for licensing, account, or purchase questions. Include your purchase email and transaction reference.']
+          ['Questions', 'Contact nordic.uistudio@gmail.com for licensing, account, or purchase questions. Include your purchase email and transaction reference.']
         ]
       },
       '/privacy': {
@@ -149,7 +149,7 @@ const profiles = {
           ['Purpose and limitation', 'This information is used strictly to deliver digital licenses, confirm Whop payments, validate registry access, operate customer accounts, send transactional emails, and provide support. We do not receive or store full payment-card details.'],
           ['Payment processing', 'Whop processes payment information as an independent payment provider under its own privacy terms. Transactional email is sent through our configured email provider.'],
           ['Retention and security', 'Records are retained only as needed to operate purchased access, meet accounting obligations, prevent abuse, and provide support. Access controls and security measures are used to protect stored information.'],
-          ['Your choices', 'You may request access, correction, or deletion where legally applicable by emailing support@nordicui-studio.com. Some license and transaction records must be retained for legal or security reasons.']
+          ['Your choices', 'You may request access, correction, or deletion where legally applicable by emailing nordic.uistudio@gmail.com. Some license and transaction records must be retained for legal or security reasons.']
         ]
       },
       '/refund-policy': {
@@ -157,7 +157,7 @@ const profiles = {
         title: 'Refund & Delivery Policy',
         sections: [
           ['Instant digital delivery', 'After Whop confirms payment, the license key is displayed on the confirmation page and sent instantly to the checkout email. Delivery includes private component registry access for the purchased term.'],
-          ['14-day refund request', 'To request a refund within 14 days of purchase, email support@nordicui-studio.com with your purchase email, order reference, and reason for the request.'],
+          ['14-day refund request', 'To request a refund within 14 days of purchase, email nordic.uistudio@gmail.com with your purchase email, order reference, and reason for the request.'],
           ['Review and outcome', 'We will acknowledge the request, review the delivered access and applicable consumer rights, and explain the outcome and any required Whop refund steps.'],
           ['Digital access', 'Because licensed templates and source assets are delivered immediately, access may be revoked if a refund is approved. Nothing in this policy limits mandatory consumer rights.']
         ]

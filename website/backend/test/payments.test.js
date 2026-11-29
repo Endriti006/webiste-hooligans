@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import express from 'express';
 import Database from 'better-sqlite3';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openLicenseDatabase } from '../src/database.js';
@@ -30,6 +30,8 @@ async function paymentFixture(context, {
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'nordicui-payments-'));
   const filename = join(directory, 'licenses.db');
+  const installerPath = join(directory, 'setup.exe');
+  writeFileSync(installerPath, 'test installer');
   const initialDb = new Database(filename);
   initialDb.exec(`
     CREATE TABLE licenses (
@@ -57,6 +59,8 @@ async function paymentFixture(context, {
     whopAccountId: 'biz_test',
     whopPlans,
     frontendUrl: 'https://shop.example.com',
+    backendUrl: 'https://api.example.com',
+    installerPath,
     fetchImpl: fetchImpl || (async (url, options) => {
       requests.push({ url, options });
       const { orderId } = JSON.parse(options.body).metadata;
@@ -96,6 +100,13 @@ async function paymentFixture(context, {
       next(error);
     }
   });
+  app.get('/api/checkout/download', (request, response, next) => {
+    try {
+      handlers.downloadCheckout(request, response, next);
+    } catch (error) {
+      next(error);
+    }
+  });
   app.use((error, request, response, next) => {
     if (response.headersSent) {
       next(error);
@@ -117,6 +128,7 @@ async function paymentFixture(context, {
   return {
     db,
     emails,
+    installerPath,
     requests,
     request: (path, options = {}) => fetch(`http://127.0.0.1:${server.address().port}${path}`, options)
   };
@@ -382,8 +394,30 @@ test('successful webhook issues one license and email for duplicate event IDs an
   assert.deepEqual(await status.json(), {
     status: 'finished',
     providerStatus: 'paid',
-    licenseKey: license.key
+    licenseKey: license.key,
+    downloadUrl: `https://api.example.com/api/checkout/download?orderId=${checkout.orderId}`
   });
+});
+
+test('download requires a paid order and serves the installer as setup.exe', async (context) => {
+  const fixture = await paymentFixture(context);
+  const checkout = await createOrder(fixture);
+  const unknown = await fixture.request(`/api/checkout/download?orderId=ord_${'a'.repeat(48)}`);
+  assert.equal(unknown.status, 404);
+  const url = `/api/checkout/download?orderId=${checkout.orderId}`;
+  assert.equal((await fixture.request(url)).status, 403);
+  const pendingStatus = await fixture.request(`/api/checkout/status?order_id=${checkout.orderId}`);
+  assert.equal(Object.hasOwn(await pendingStatus.json(), 'downloadUrl'), false);
+
+  assert.equal((await fixture.request('/api/webhooks/whop', callbackRequest(checkout))).status, 200);
+  const download = await fixture.request(url);
+  assert.equal(download.status, 200);
+  assert.match(download.headers.get('content-disposition'), /attachment; filename="setup\.exe"/);
+  assert.equal(download.headers.get('cache-control'), 'no-store');
+  assert.equal(await download.text(), 'test installer');
+
+  rmSync(fixture.installerPath);
+  assert.equal((await fixture.request(url)).status, 404);
 });
 
 test('non-payment events are acknowledged without issuing a license', async (context) => {
