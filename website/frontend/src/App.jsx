@@ -910,6 +910,16 @@ function AccountPage() {
             </div>
           )}
           {licenses.some((license) => license.plan !== 'trial') && <p className="form-hint">A PC move clears the current device binding. Each paid license can be moved once every 24 hours.</p>}
+          <section className="bot-controls" aria-labelledby="bot-controls-heading">
+            <h2 id="bot-controls-heading">Bot controls</h2>
+            <dl>
+              <div><dt><kbd>F1</kbd></dt><dd>Toggle bot on/off (it starts on).</dd></div>
+              <div><dt><kbd>F2</kbd></dt><dd>Attack police only.</dd></div>
+              <div><dt><kbd>F3</kbd></dt><dd>Attack HoolJack, Halloween and zombie police.</dd></div>
+              <div><dt><kbd>F4</kbd></dt><dd>Attack police, other eligible NPCs (SYS-XP) and buses.</dd></div>
+              <div><dt><kbd>F5</kbd></dt><dd>Attack buses only.</dd></div>
+            </dl>
+          </section>
         </section>
       )}
       {message && <p className="form-success" role="status">{message}</p>}

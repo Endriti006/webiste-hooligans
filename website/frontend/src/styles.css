@@ -181,6 +181,12 @@ h1, h2, h3 { font-family: 'Space Grotesk', sans-serif; }
 .license-actions .button { min-height: 38px; font-size: 10px; }
 .license-actions .text-link { color: var(--lime); font-size: 11px; }
 .licenses-section > .form-hint { margin-top: 17px; }
+.bot-controls { margin-top: 24px; padding: 18px; border: 1px solid var(--line); background: var(--panel); }
+.bot-controls h2 { margin: 0 0 14px; font-size: 16px; }
+.bot-controls dl { display: grid; gap: 10px; margin: 0; }
+.bot-controls dl div { display: flex; align-items: baseline; gap: 12px; }
+.bot-controls dt { flex: 0 0 28px; color: var(--lime); font: 500 12px 'DM Mono', monospace; }
+.bot-controls dd { margin: 0; color: var(--text); font-size: 12px; line-height: 1.6; }
 
 .faq-page { min-height: calc(100vh - 180px); padding-block: 74px 95px; }
 .faq-page h1 { margin-bottom: 43px; }
