@@ -39,7 +39,7 @@ Set these variables in the service's **Variables** panel:
 | `RESEND_API_KEY` | Resend API key used when SMTP is not configured |
 | `EMAIL_FROM` | Sender address authorized for Gmail SMTP, or a verified Resend sender |
 | `JWT_SECRET` | A private random secret of at least 32 characters |
-| `APP_URL` | The public HTTPS URL of this Railway service, without a trailing slash |
+| `APP_URL` | The public HTTPS URL of the frontend, `https://nordicui.netlify.app` (no trailing slash). The Netlify site proxies `/api/*` to the Railway API at `https://nordicui-api.up.railway.app` via `netlify.toml` |
 | `TRUST_PROXY` | `1` to trust Railway's single reverse-proxy hop |
 
 Railway supplies `PORT`; do not override it. The image sets
