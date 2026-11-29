@@ -2,7 +2,7 @@ const profiles = {
   ui_studio: {
     brandName: 'NordicUI Studio',
     brandMark: 'N',
-    brandDescription: 'Production React, Tailwind, and Figma UI kits for modern product teams.',
+    brandDescription: 'Windows Pro software with instant license key delivery and dedicated support.',
     metadata: {
       title: 'NordicUI Studio — Production React & Figma UI Kits',
       description: 'Production-ready React, Tailwind, and Figma dashboard templates and design systems for web developers.',
@@ -10,25 +10,25 @@ const profiles = {
       themeColor: '#0b0b0d'
     },
     hero: {
-      heading: 'Production-Ready UI Kits for Modern Web Apps',
-      description: 'Build faster with polished React, TypeScript, Tailwind, and Figma dashboard templates backed by a reusable design system.'
+      heading: 'NordicUI Pro for Windows',
+      description: 'Get full access to Windows Pro software with instant license key delivery, ongoing updates, and dedicated support.'
     },
     features: [
       {
         title: 'Full Access & Dedicated Support',
-        description: 'Unlock every production-ready React, TypeScript, and Figma kit with direct setup help and ongoing updates.'
+        description: 'Unlock every Pro feature with direct setup assistance and responsive support whenever you need help.'
       },
       {
-        title: 'Dark & Light Theme Tokens',
-        description: 'Consistent color, typography, spacing, and theme tokens for reliable light and dark interfaces.'
+        title: 'Instant Installer & License Key',
+        description: 'Receive your unique access key and direct setup.exe Windows download immediately after payment confirmation.'
       },
       {
-        title: 'Figma Auto-Layout Files',
-        description: 'Organized Figma libraries with auto-layout, components, and variants that mirror the React implementation.'
+        title: 'Ongoing Updates Included',
+        description: 'Get continuous performance improvements, compatibility fixes, and new feature releases throughout your active plan.'
       },
       {
-        title: 'Instant Registry Access',
-        description: 'Receive a license key by email immediately after payment confirmation for access to the private component registry.'
+        title: 'Flexible Device Management',
+        description: 'Review your license status or move your access to a new PC from your account dashboard with 24-hour device resets.'
       }
     ],
     plans: [
@@ -109,26 +109,26 @@ const profiles = {
     faqs: [
       {
         question: 'What is included with NordicUI Pro?',
-        answer: 'You receive production-ready React and TypeScript components, Tailwind styles, theme tokens, Figma auto-layout libraries, and access to the private component registry.'
+        answer: 'You receive access to the Windows Pro software, ongoing updates, and support for the duration of your plan.'
       },
       {
-        question: 'Do the kits support React and Figma workflows?',
-        answer: 'Yes. Components and design patterns are organized across React, TypeScript, Tailwind, and Figma so design and engineering teams can work from the same system.'
+        question: 'How do I install NordicUI Pro?',
+        answer: 'Download the Windows installer after payment confirmation, run setup.exe, and use your license key to activate your access.'
       },
       {
-        question: 'How do I receive registry access?',
-        answer: 'After Whop confirms payment, your license key is shown on the success page and delivered to your checkout email. Use it to unlock your private registry access.'
+        question: 'How do I receive my license key?',
+        answer: 'After Whop confirms payment, your license key is shown on the success page and delivered to your checkout email. Use it to activate your Windows software.'
       },
       {
         question: 'Can I move my license to another device?',
         answer: 'Yes. Sign in to your account and clear the current hardware binding. A license can be moved once every 24 hours.'
       },
       {
-        question: 'Are light and dark themes included?',
-        answer: 'Yes. Every plan includes the supplied light and dark design tokens, responsive component examples, and matching Figma library settings.'
+        question: 'How long is my license valid?',
+        answer: 'Your license is valid for the duration of your purchased plan. Sign in to your account to review its status and expiry.'
       }
     ],
-    faqNote: 'NordicUI Pro licenses provide time-limited access to the private component registry and included digital design assets.',
+    faqNote: 'NordicUI Pro licenses provide time-limited access to the Windows Pro software.',
     legal: {
       '/terms': {
         eyebrow: 'LEGAL',
