@@ -334,6 +334,7 @@ test('a reward persistence failure rolls back the payment and referral for retry
 
 test('checkout sends each configured plan to Whop and returns the purchase URL and order ID', async (context) => {
   const fixture = await paymentFixture(context);
+  const expectedCents = { '1m': 3000, '6m': 15000, '9m': 21000, '1y': 27000 };
   for (const [tier, planId] of Object.entries({
     '1m': planIds.WHOP_PLAN_1M,
     '6m': planIds.WHOP_PLAN_6M,
@@ -343,6 +344,11 @@ test('checkout sends each configured plan to Whop and returns the purchase URL a
     const email = `buyer+${tier}@example.com`;
     const checkout = await createOrder(fixture, tier, email);
     assert.match(checkout.orderId, /^ord_[a-f0-9]{48}$/);
+    const storedOrder = fixture.db.prepare(
+      'SELECT expected_amount_eur, currency FROM checkout_orders WHERE order_id = ?'
+    ).get(checkout.orderId);
+    assert.equal(storedOrder.expected_amount_eur * 100, expectedCents[tier]);
+    assert.equal(storedOrder.currency.toUpperCase(), 'EUR');
     assert.deepEqual(
       { redirectUrl: checkout.redirectUrl, orderId: checkout.orderId },
       { redirectUrl: 'https://checkout.example.com/pay', orderId: checkout.orderId }

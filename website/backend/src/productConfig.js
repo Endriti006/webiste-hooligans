@@ -14,10 +14,10 @@ const profiles = {
     jwtIssuer: 'nordicui-studio-website',
     jwtAudience: 'nordicui-studio-account',
     plans: [
-      { id: '1m', licenseTier: '1m', days: 30, amount: 59, title: 'NordicUI Pro Access — 1 Month' },
-      { id: '6m', licenseTier: '6m', days: 180, amount: 295, title: 'NordicUI Pro Access — 6 Months' },
-      { id: '9m', licenseTier: '9m', days: 270, amount: 413, title: 'NordicUI Pro Access — 9 Months' },
-      { id: '1y', licenseTier: '12m', days: 365, amount: 531, title: 'NordicUI Pro Access — 1 Year' }
+      { id: '1m', licenseTier: '1m', days: 30, amount: 30, title: 'NordicUI Pro Access — 1 Month' },
+      { id: '6m', licenseTier: '6m', days: 180, amount: 150, title: 'NordicUI Pro Access — 6 Months' },
+      { id: '9m', licenseTier: '9m', days: 270, amount: 210, title: 'NordicUI Pro Access — 9 Months' },
+      { id: '1y', licenseTier: '12m', days: 365, amount: 270, title: 'NordicUI Pro Access — 1 Year' }
     ],
     email: {
       licenseSubjectPrefix: 'Your NordicUI Pro Access',
