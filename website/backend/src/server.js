@@ -411,6 +411,31 @@ app.post('/api/account/logout', authorize, (request, response) => {
   response.status(204).end();
 });
 
+app.get('/api/account/referrals', authorize, (request, response) => {
+  const user = db.prepare('SELECT referral_code FROM users WHERE email = ?').get(request.account.email);
+  if (!user?.referral_code) {
+    throw new HttpError(500, 'Referral information is unavailable.');
+  }
+  const totals = db.prepare(`
+    SELECT count(*) AS total,
+      count(*) FILTER (WHERE rewarded_at IS NULL) AS pending
+    FROM referrals WHERE referrer_user_id = ?
+  `).get(request.account.email);
+  const rewards = db.prepare(
+    'SELECT count(*) AS count FROM referral_rewards WHERE referrer_user_id = ?'
+  ).get(request.account.email);
+  const referralUrl = new URL('https://nordicui.netlify.app/');
+  referralUrl.searchParams.set('ref', user.referral_code);
+  response.set('Cache-Control', 'no-store');
+  response.json({
+    referralCode: user.referral_code,
+    referralUrl: referralUrl.toString(),
+    totalPaidReferrals: totals.total,
+    progressToNextReward: totals.pending,
+    rewardsEarned: rewards.count
+  });
+});
+
 app.get('/api/account/licenses', authorize, (request, response) => {
   const rows = db.prepare(`
     SELECT "key", status, expires_at, created_at, activated_at, activation_count, plan
@@ -542,7 +567,21 @@ app.use((error, request, response, next) => {
   response.status(500).json({ error: 'The request could not be completed. Please try again.' });
 });
 
+function retryReferralNotifications() {
+  try {
+    paymentHandlers.retryPendingReferralEmails();
+  } catch {
+    console.error('Could not schedule pending referral reward emails.');
+  }
+}
+
 export const server = app.listen(port, () => {
   console.log(`${productConfig.brandName} website backend listening on port ${port}`);
+  retryReferralNotifications();
 });
-server.once('close', () => db.close());
+const referralEmailTimer = setInterval(retryReferralNotifications, 60_000);
+referralEmailTimer.unref();
+server.once('close', () => {
+  clearInterval(referralEmailTimer);
+  db.close();
+});

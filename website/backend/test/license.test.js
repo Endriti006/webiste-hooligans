@@ -138,6 +138,30 @@ test('verified accounts get one trial per canonical email and only active licens
   const licensesResponse = await fetch(`${url}/api/account/licenses`, { headers: { cookie } });
   assert.equal(licensesResponse.headers.get('cache-control'), 'no-store');
   const first = await licensesResponse.json();
+  const referralResponse = await fetch(`${url}/api/account/referrals`, { headers: { cookie } });
+  assert.equal(referralResponse.status, 200);
+  const referral = await referralResponse.json();
+  assert.match(referral.referralCode, /^[A-Z0-9]{8}$/);
+  assert.equal(referral.referralUrl, `https://nordicui.netlify.app/?ref=${referral.referralCode}`);
+  assert.equal(referral.totalPaidReferrals, 0);
+  assert.equal(referral.progressToNextReward, 0);
+  assert.equal(referral.rewardsEarned, 0);
+  assert.equal((await fetch(`${url}/api/account/referrals`)).status, 401);
+  const addReferral = db.prepare(`
+    INSERT INTO referrals (referrer_user_id, referred_canonical_email, order_id, plan, created_at, rewarded_at)
+    VALUES (?, ?, ?, '1m', ?, ?)
+  `);
+  for (let i = 1; i <= 4; i += 1) {
+    addReferral.run(firstEmail, `buyer${i}@example.com`, `order${i}`, new Date().toISOString(), i < 4 ? new Date().toISOString() : null);
+  }
+  db.prepare(`
+    INSERT INTO referral_rewards (referrer_user_id, license_key, days_added, created_at, order_id, new_license)
+    VALUES (?, ?, 30, ?, 'order3', 1)
+  `).run(firstEmail, first.licenses[0].key, new Date().toISOString());
+  const progress = await (await fetch(`${url}/api/account/referrals`, { headers: { cookie } })).json();
+  assert.equal(progress.totalPaidReferrals, 4);
+  assert.equal(progress.progressToNextReward, 1);
+  assert.equal(progress.rewardsEarned, 1);
   assert.equal(first.licenses.length, 1);
   assert.equal(first.licenses[0].plan, 'trial');
   assert.ok(first.licenses[0].key);

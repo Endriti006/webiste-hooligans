@@ -181,6 +181,10 @@ h1, h2, h3 { font-family: 'Space Grotesk', sans-serif; }
 .license-actions .button { min-height: 38px; font-size: 10px; }
 .license-actions .text-link { color: var(--lime); font-size: 11px; }
 .licenses-section > .form-hint { margin-top: 17px; }
+.referral-card { margin-top: 24px; padding: 18px; border: 1px solid var(--line); background: var(--panel); }
+.referral-card h2 { margin: 0 0 14px; font-size: 16px; }
+.referral-card p { color: var(--text); font-size: 12px; line-height: 1.6; }
+.referral-link { overflow-wrap: anywhere; }
 .bot-controls { margin-top: 24px; padding: 18px; border: 1px solid var(--line); background: var(--panel); }
 .bot-controls h2 { margin: 0 0 14px; font-size: 16px; }
 .bot-controls dl { display: grid; gap: 10px; margin: 0; }

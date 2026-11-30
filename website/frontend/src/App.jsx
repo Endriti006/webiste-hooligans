@@ -12,6 +12,20 @@ const {
   merchant
 } = storeConfig;
 
+const REFERRAL_STORAGE_KEY = 'nordicui-referral';
+const REFERRAL_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
+
+function storedReferralCode() {
+  const stored = localStorage.getItem(REFERRAL_STORAGE_KEY);
+  if (!stored) return null;
+  const [code, expiry] = stored.split(':');
+  if (!/^[A-Z0-9]{8}$/.test(code) || !/^\d+$/.test(expiry) || Number(expiry) <= Date.now()) {
+    localStorage.removeItem(REFERRAL_STORAGE_KEY);
+    return null;
+  }
+  return code;
+}
+
 async function api(path, options = {}) {
   const response = await fetch(path, {
     ...options,
@@ -100,9 +114,10 @@ function LandingPage() {
     setCheckoutError('');
     setCheckoutPending(true);
     try {
+      const referralCode = storedReferralCode();
       const checkout = await api('/api/checkout/create-session', {
         method: 'POST',
-        body: JSON.stringify({ tier, email })
+        body: JSON.stringify({ tier, email, ...(referralCode ? { referralCode } : {}) })
       });
       window.location.assign(checkout.redirectUrl);
     } catch (error) {
@@ -754,6 +769,7 @@ function AccountPage() {
   const [busy, setBusy] = useState(false);
   const [resetting, setResetting] = useState('');
   const [now, setNow] = useState(Date.now());
+  const [referrals, setReferrals] = useState(null);
 
   async function loadAccount() {
     try {
@@ -772,6 +788,17 @@ function AccountPage() {
   }
 
   useEffect(() => { loadAccount(); }, []);
+  useEffect(() => {
+    if (!accountEmail) {
+      setReferrals(null);
+      return undefined;
+    }
+    let active = true;
+    api('/api/account/referrals')
+      .then((result) => { if (active) setReferrals(result); })
+      .catch((referralError) => { if (active) setError(referralError.message); });
+    return () => { active = false; };
+  }, [accountEmail]);
   useEffect(() => {
     if (!accountEmail) return undefined;
     const timer = window.setInterval(() => setNow(Date.now()), 60 * 1000);
@@ -844,6 +871,16 @@ function AccountPage() {
     }
   }
 
+  async function copyReferralLink() {
+    try {
+      await navigator.clipboard.writeText(referrals.referralUrl);
+      setMessage('Referral link copied.');
+      setError('');
+    } catch {
+      setError('Could not copy the link. Please select and copy it manually.');
+    }
+  }
+
   async function signOut() {
     await api('/api/account/logout', { method: 'POST' });
     setAccountEmail('');
@@ -910,6 +947,16 @@ function AccountPage() {
             </div>
           )}
           {licenses.some((license) => license.plan !== 'trial') && <p className="form-hint">A PC move clears the current device binding. Each paid license can be moved once every 24 hours.</p>}
+          {referrals && (
+            <section className="referral-card" aria-labelledby="referral-heading">
+              <h2 id="referral-heading">Refer &amp; Earn 1 Month Free</h2>
+              <p>Share your link and earn 30 days for every three unique paying customers.</p>
+              <p className="referral-link">{referrals.referralUrl}</p>
+              <button className="button button-outline" onClick={copyReferralLink}>Copy Link</button>
+              <p>{referrals.progressToNextReward} / 3 paid referrals toward your next free month</p>
+              <p>{referrals.totalPaidReferrals} total paid referrals &middot; {referrals.rewardsEarned} free {referrals.rewardsEarned === 1 ? 'month' : 'months'} earned</p>
+            </section>
+          )}
           <section className="bot-controls" aria-labelledby="bot-controls-heading">
             <h2 id="bot-controls-heading">Bot controls</h2>
             <dl>
@@ -991,9 +1038,25 @@ function LegalPage({ policy }) {
 export default function App() {
   const location = useLocation();
   const isAdminPath = location.pathname.startsWith('/admin');
+  const [referralError, setReferralError] = useState('');
+  useEffect(() => {
+    const code = new URLSearchParams(location.search).get('ref');
+    if (code === null) return;
+    if (!/^[A-Z0-9]{8}$/.test(code)) {
+      setReferralError('This referral link has an invalid code.');
+      return;
+    }
+    try {
+      localStorage.setItem(REFERRAL_STORAGE_KEY, `${code}:${Date.now() + REFERRAL_LIFETIME_MS}`);
+      setReferralError('');
+    } catch {
+      setReferralError('Your referral could not be saved in this browser.');
+    }
+  }, [location.search]);
   return (
     <div className="app-shell">
       {!isAdminPath && <Header />}
+      {referralError && <p className="form-error page-wrap" role="alert">{referralError}</p>}
       <Routes>
         <Route path="/admin" element={<AdminPage />} />
         <Route path="/admin/*" element={<AdminPage />} />

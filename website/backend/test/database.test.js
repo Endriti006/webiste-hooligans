@@ -115,7 +115,7 @@ test('database migration adds payment metadata once without replacing the shared
   assert.deepEqual(Object.keys(checkoutColumns), [
     'order_id', 'email', 'tier', 'expected_amount_eur', 'currency', 'status',
     'provider_status', 'payment_id', 'license_key', 'email_status',
-    'email_locked_until', 'email_sent_at', 'created_at', 'updated_at'
+    'email_locked_until', 'email_sent_at', 'created_at', 'updated_at', 'referral_code'
   ]);
   assert.equal(checkoutColumns.order_id.pk, 1);
   assert.equal(
@@ -138,4 +138,26 @@ test('database refuses a SQLite file without the existing Python licenses schema
   db.close();
 
   assert.throws(() => openLicenseDatabase(filename), /missing expected columns/);
+});
+
+test('existing user referral codes are backfilled once and remain unique', (context) => {
+  const directory = mkdtempSync(join(tmpdir(), 'nordicui-referral-migration-'));
+  const filename = join(directory, 'licenses.db');
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  createPythonLicenseDatabase(filename);
+  const db = openLicenseDatabase(filename);
+  db.prepare('INSERT INTO users (email, canonical_email, created_at) VALUES (?, ?, ?)')
+    .run('one@example.com', 'one@example.com', '2026-01-01T00:00:00.000Z');
+  db.prepare('INSERT INTO users (email, canonical_email, created_at) VALUES (?, ?, ?)')
+    .run('two@example.com', 'two@example.com', '2026-01-01T00:00:00.000Z');
+  db.close();
+  const migrated = openLicenseDatabase(filename);
+  const users = migrated.prepare('SELECT email, referral_code FROM users ORDER BY email').all();
+  assert.match(users[0].referral_code, /^[A-Z0-9]{8}$/);
+  assert.match(users[1].referral_code, /^[A-Z0-9]{8}$/);
+  assert.notEqual(users[0].referral_code, users[1].referral_code);
+  migrated.close();
+  const reopened = openLicenseDatabase(filename);
+  assert.deepEqual(reopened.prepare('SELECT email, referral_code FROM users ORDER BY email').all(), users);
+  reopened.close();
 });

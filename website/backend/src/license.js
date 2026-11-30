@@ -1,5 +1,6 @@
 import { randomInt, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { productConfig } from './productConfig.js';
+import { generateReferralCode } from './database.js';
 
 export const TIERS = Object.freeze(
   Object.fromEntries(
@@ -148,10 +149,10 @@ export function createVerifiedAccount(db, email, now = new Date()) {
   return db.transaction(() => {
     const createdAt = now.toISOString();
     const created = db.prepare(`
-      INSERT INTO users (email, canonical_email, created_at)
-      VALUES (?, ?, ?)
+      INSERT INTO users (email, canonical_email, created_at, referral_code)
+      VALUES (?, ?, ?, ?)
       ON CONFLICT(email) DO NOTHING
-    `).run(email, canonicalEmail, createdAt);
+    `).run(email, canonicalEmail, createdAt, generateReferralCode(db));
     if (!created.changes) return null;
 
     const claimed = db.prepare('SELECT 1 FROM trials WHERE canonical_email = ?').get(canonicalEmail);

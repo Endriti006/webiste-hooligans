@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { addDays, generateLicenseKey, normalizeContactEmail, TIERS } from './license.js';
+import { addDays, generateLicenseKey, normalizeContactEmail, normalizeEmail, TIERS } from './license.js';
 import { licenseEmail } from './email.js';
 import { productConfig } from './productConfig.js';
 
@@ -140,7 +140,7 @@ function checkoutOrder(db, orderId) {
   return db.prepare(`
     SELECT order_id, email, tier, expected_amount_eur, currency, status,
       provider_status, payment_id, license_key, email_status, email_locked_until,
-      email_sent_at, created_at, updated_at
+      email_sent_at, created_at, updated_at, referral_code
     FROM checkout_orders
     WHERE order_id = ?
   `).get(orderId);
@@ -254,6 +254,85 @@ export async function dispatchLicenseEmailWithLock({
   return { sent: false, skipped: false, attempts: EMAIL_RETRY_DELAYS_MS.length };
 }
 
+function creditReferral(db, order, referralCode, now) {
+  if (!['1m', '6m', '9m', '1y'].includes(order.tier) ||
+      typeof referralCode !== 'string' || !/^[A-Z0-9]{8}$/.test(referralCode)) return;
+  const referrer = db.prepare(
+    'SELECT email, canonical_email FROM users WHERE referral_code = ?'
+  ).get(referralCode);
+  const buyer = normalizeEmail(order.email);
+  if (!referrer || !buyer || buyer === referrer.canonical_email) return;
+  const timestamp = now.toISOString();
+  const inserted = db.prepare(`
+    INSERT INTO referrals (referrer_user_id, referred_canonical_email, order_id, plan, created_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT DO NOTHING
+  `).run(referrer.email, buyer, order.order_id, order.tier, timestamp);
+  if (!inserted.changes) return;
+
+  const pending = db.prepare(`
+    SELECT id FROM referrals WHERE referrer_user_id = ? AND rewarded_at IS NULL
+    ORDER BY created_at, id LIMIT 3
+  `).all(referrer.email);
+  if (pending.length < 3) return;
+
+  const license = db.prepare(`
+    SELECT "key", expires_at FROM licenses
+    WHERE lower(email) = ? AND plan != 'trial'
+      AND status IN ('active', 'suspicious') AND julianday(expires_at) > julianday(?)
+    ORDER BY julianday(expires_at) DESC, "key" LIMIT 1
+  `).get(referrer.email, timestamp);
+  let licenseKey;
+  if (license) {
+    licenseKey = license.key;
+    db.prepare('UPDATE licenses SET expires_at = ? WHERE "key" = ?')
+      .run(addDays(new Date(license.expires_at), 30).toISOString(), licenseKey);
+  } else {
+    licenseKey = generateLicenseKey();
+    db.prepare(`
+      INSERT INTO licenses ("key", status, expires_at, created_at, email, plan, note)
+      VALUES (?, 'active', ?, ?, ?, 'paid', 'Referral reward')
+    `).run(licenseKey, addDays(now, 30).toISOString(), timestamp, referrer.email);
+  }
+  const mark = db.prepare('UPDATE referrals SET rewarded_at = ? WHERE id = ? AND rewarded_at IS NULL');
+  for (const referral of pending) mark.run(timestamp, referral.id);
+  db.prepare(`
+    INSERT INTO referral_rewards
+      (referrer_user_id, license_key, days_added, created_at, order_id, new_license)
+    VALUES (?, ?, 30, ?, ?, ?)
+  `).run(referrer.email, licenseKey, timestamp, order.order_id, license ? 0 : 1);
+}
+
+async function dispatchReferralRewardEmail(db, sendEmail, rewardId) {
+  const now = Date.now();
+  const claimed = db.prepare(`
+    UPDATE referral_rewards SET email_status = 'sending', email_locked_until = ?
+    WHERE id = ? AND email_status != 'sent'
+      AND (email_locked_until IS NULL OR email_locked_until < ?)
+  `).run(now + EMAIL_LOCK_DURATION_MS, rewardId, now);
+  if (!claimed.changes) return;
+  const reward = db.prepare('SELECT * FROM referral_rewards WHERE id = ?').get(rewardId);
+  try {
+    const keyText = reward.new_license ? ` Your new license key is ${reward.license_key}. Keep it private.` : '';
+    await sendEmail({
+      to: reward.referrer_user_id,
+      subject: `Your ${productConfig.brandName} referral reward`,
+      text: `Thank you for referring three customers! You earned 30 days of access.${keyText}`,
+      html: `<p>Thank you for referring three customers! You earned 30 days of access.</p>${reward.new_license ? `<p>Your new license key: <strong>${reward.license_key}</strong>. Keep it private.</p>` : ''}`
+    });
+    db.prepare(`
+      UPDATE referral_rewards SET email_status = 'sent', email_locked_until = NULL, email_sent_at = ?
+      WHERE id = ? AND email_locked_until = ?
+    `).run(new Date().toISOString(), rewardId, now + EMAIL_LOCK_DURATION_MS);
+  } catch {
+    db.prepare(`
+      UPDATE referral_rewards SET email_status = 'pending', email_locked_until = ?
+      WHERE id = ? AND email_locked_until = ?
+    `).run(Date.now() + 60_000, rewardId, now + EMAIL_LOCK_DURATION_MS);
+    console.error(`Referral reward email delivery failed for reward ${rewardId}.`);
+  }
+}
+
 function fulfillFinishedPayment(db, order, paymentId, providerEventId) {
   const transaction = db.transaction(() => {
     const processed = db.prepare(`
@@ -309,9 +388,9 @@ function fulfillFinishedPayment(db, order, paymentId, providerEventId) {
       db.prepare(`
         INSERT INTO checkout_orders (
           order_id, email, tier, expected_amount_eur, currency,
-          status, provider_status, email_status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, 'pending', 'created', 'unsent', ?, ?)
-      `).run(order.order_id, order.email, order.tier, tier.amount, tier.currency || 'EUR', timestamp, timestamp);
+          status, provider_status, email_status, created_at, updated_at, referral_code
+        ) VALUES (?, ?, ?, ?, ?, 'pending', 'created', 'unsent', ?, ?, ?)
+      `).run(order.order_id, order.email, order.tier, tier.amount, tier.currency || 'EUR', timestamp, timestamp, order.referral_code || null);
       currentOrder = checkoutOrder(db, order.order_id);
     }
     if (currentOrder.status !== 'pending') {
@@ -374,6 +453,7 @@ function fulfillFinishedPayment(db, order, paymentId, providerEventId) {
       SET license_key = ?, updated_at = ?
       WHERE order_id = ?
     `).run(licenseKey, timestamp, currentOrder.order_id);
+    creditReferral(db, currentOrder, currentOrder.referral_code || order.referral_code, now);
 
     return {
       duplicate: false,
@@ -450,6 +530,19 @@ export function createPaymentHandlers({
       if (!email) {
         throw new PaymentError(400, 'Enter a valid email address.');
       }
+      let referralCode = null;
+      if (request.body?.referralCode !== undefined && request.body.referralCode !== null &&
+          request.body.referralCode !== '') {
+        if (typeof request.body.referralCode !== 'string' ||
+            !/^[A-Z0-9]{8}$/.test(request.body.referralCode)) {
+          throw new PaymentError(400, 'Enter a valid referral code.');
+        }
+        referralCode = request.body.referralCode;
+        const referrer = db.prepare('SELECT canonical_email FROM users WHERE referral_code = ?').get(referralCode);
+        if (!referrer || referrer.canonical_email === normalizeEmail(email)) {
+          throw new PaymentError(400, 'This referral code cannot be used for this email.');
+        }
+      }
       if (!checkoutTier) {
         throw new PaymentError(400, 'Choose a valid license tier.');
       }
@@ -469,9 +562,9 @@ export function createPaymentHandlers({
       db.prepare(`
         INSERT INTO checkout_orders (
           order_id, email, tier, expected_amount_eur, currency,
-          status, provider_status, email_status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, 'pending', 'created', 'unsent', ?, ?)
-      `).run(merchantOrderId, email, tier, checkoutTier.amount, checkoutTier.currency || 'EUR', now, now);
+          status, provider_status, email_status, created_at, updated_at, referral_code
+        ) VALUES (?, ?, ?, ?, ?, 'pending', 'created', 'unsent', ?, ?, ?)
+      `).run(merchantOrderId, email, tier, checkoutTier.amount, checkoutTier.currency || 'EUR', now, now, referralCode);
 
       const data = await whopRequest(fetchImpl, {
         method: 'POST',
@@ -485,7 +578,8 @@ export function createPaymentHandlers({
           variant_id: planId,
           mode: 'payment',
           redirect_url: `${safeFrontendUrl}/payment/success?orderId=${encodeURIComponent(merchantOrderId)}`,
-          metadata: { orderId: String(merchantOrderId), plan: String(tier), email: String(email) }
+          metadata: { orderId: String(merchantOrderId), plan: String(tier), email: String(email),
+            ...(referralCode ? { referralCode } : {}) }
         })
       });
       const paymentUrl = assertWhopPaymentUrl(data?.purchase_url);
@@ -589,11 +683,14 @@ export function createPaymentHandlers({
           console.warn(`Cannot recover Whop order ${orderId}: missing or invalid plan or email.`);
           throw new PaymentError(400, 'Whop callback is missing a valid plan or email.');
         }
-        order = { order_id: orderId, tier, email };
+        order = { order_id: orderId, tier, email, referral_code: metadata?.referralCode };
         console.warn(`Recovering missing Whop order ${orderId}.`);
       } else if (metadata?.plan !== order.tier || !email || email !== order.email) {
         console.warn(`Whop callback metadata does not match order ${orderId}.`);
         throw new PaymentError(400, 'Whop callback metadata does not match the order.');
+      }
+      if (!order.referral_code && typeof metadata?.referralCode === 'string') {
+        order.referral_code = metadata.referralCode;
       }
       const paymentId = typeof event.data?.id === 'string' && event.data.id
         ? event.data.id
@@ -618,7 +715,26 @@ export function createPaymentHandlers({
           console.error(`License email dispatch failed for ${order.order_id}:`, error);
         });
       }
+      const reward = db.prepare('SELECT id FROM referral_rewards WHERE order_id = ?').get(orderId);
+      if (reward) {
+        void dispatchReferralRewardEmail(db, sendEmail, reward.id).catch(() => {
+          console.error(`Referral reward email dispatch failed for reward ${reward.id}.`);
+        });
+      }
       callbackOk(response);
+    },
+
+    retryPendingReferralEmails() {
+      const rewards = db.prepare(`
+        SELECT id FROM referral_rewards WHERE email_status != 'sent'
+          AND (email_locked_until IS NULL OR email_locked_until < ?)
+        ORDER BY id LIMIT 20
+      `).all(Date.now());
+      for (const reward of rewards) {
+        void dispatchReferralRewardEmail(db, sendEmail, reward.id).catch(() => {
+          console.error(`Referral reward email dispatch failed for reward ${reward.id}.`);
+        });
+      }
     },
 
     async retryLicenseEmail(request, response) {

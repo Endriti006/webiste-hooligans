@@ -130,17 +130,18 @@ async function paymentFixture(context, {
   return {
     db,
     emails,
+    handlers,
     installerPath,
     requests,
     request: (path, options = {}) => fetch(`http://127.0.0.1:${server.address().port}${path}`, options)
   };
 }
 
-async function createOrder(fixture, tier = '1m', email = 'buyer@example.com') {
+async function createOrder(fixture, tier = '1m', email = 'buyer@example.com', referralCode) {
   const response = await fixture.request('/api/checkout/create-session', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ tier, email })
+    headers: { 'content-type': 'application/json', ...(tier === 'test' ? { 'x-admin-secret': 'test-admin-secret' } : {}) },
+    body: JSON.stringify({ tier, email, ...(referralCode ? { referralCode } : {}) })
   });
   assert.equal(response.status, 201);
   const result = await response.json();
@@ -156,6 +157,7 @@ function callbackRequest(order, {
   useUserEmail = false,
   omitMetadata = false,
   omitPlan = false,
+  referralCode,
   variantId,
   planId
 } = {}) {
@@ -168,6 +170,7 @@ function callbackRequest(order, {
       ...(!omitMetadata ? { metadata: {
         orderId: order.orderId,
         ...(!omitPlan ? { plan: order.tier } : {}),
+        ...(referralCode ? { referralCode } : {}),
         ...(useUserEmail ? {} : { email: order.email })
       } } : {}),
       ...(useUserEmail ? { user: { email: order.email } } : {})
@@ -186,6 +189,148 @@ function callbackRequest(order, {
     body
   };
 }
+
+test('three distinct paid referrals issue a reward, and the next three extend it once', async (context) => {
+  const fixture = await paymentFixture(context);
+  fixture.db.prepare(`
+    INSERT INTO users (email, canonical_email, created_at, referral_code)
+    VALUES ('referrer@example.com', 'referrer@example.com', ?, 'REF00001')
+  `).run(new Date().toISOString());
+  const orders = [];
+  for (let i = 1; i <= 6; i += 1) {
+    const order = await createOrder(fixture, '1m', `buyer${i}@example.com`, 'REF00001');
+    orders.push(order);
+    const body = JSON.parse(fixture.requests.at(-1).options.body);
+    assert.equal(body.metadata.referralCode, 'REF00001');
+    assert.equal(fixture.db.prepare('SELECT referral_code FROM checkout_orders WHERE order_id = ?')
+      .get(order.orderId).referral_code, 'REF00001');
+    const request = callbackRequest(order);
+    assert.equal((await fixture.request('/api/webhooks/whop', request)).status, 200);
+    assert.equal((await fixture.request('/api/webhooks/whop', request)).status, 200);
+    if (i === 3) {
+      const license = fixture.db.prepare(`SELECT "key", plan, created_at, expires_at FROM licenses
+        WHERE email = 'referrer@example.com'`).get();
+      assert.equal(license.plan, 'paid');
+      assert.equal(Date.parse(license.expires_at) - Date.parse(license.created_at), 30 * 86400000);
+      assert.equal(fixture.db.prepare("SELECT count(*) AS count FROM referrals WHERE rewarded_at IS NULL").get().count, 0);
+    }
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  const license = fixture.db.prepare(`SELECT created_at, expires_at FROM licenses WHERE email = 'referrer@example.com'`).get();
+  assert.equal(Date.parse(license.expires_at) - Date.parse(license.created_at), 60 * 86400000);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM referral_rewards').get().count, 2);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM referrals').get().count, 6);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM referrals WHERE rewarded_at IS NULL').get().count, 0);
+  assert.equal(fixture.emails.filter((message) => message.to === 'referrer@example.com').length, 2);
+  assert.equal(fixture.db.prepare("SELECT count(*) AS count FROM referral_rewards WHERE email_status = 'sent'").get().count, 2);
+});
+
+test('referrals reject self aliases, ignore repeat buyers, replays, and test purchases', async (context) => {
+  const fixture = await paymentFixture(context);
+  fixture.db.prepare(`
+    INSERT INTO users (email, canonical_email, created_at, referral_code)
+    VALUES ('first.last@gmail.com', 'firstlast@gmail.com', ?, 'REF00002')
+  `).run(new Date().toISOString());
+  for (const referralCode of ['REF00002', 'NOTFOUND', 'invalid']) {
+    const response = await fixture.request('/api/checkout/create-session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tier: '1m', email: 'firstlast+alias@googlemail.com', referralCode })
+    });
+    assert.equal(response.status, 400);
+  }
+  const buyer1 = await createOrder(fixture, '1m', 'buyer.name+first@gmail.com', 'REF00002');
+  const buyer2 = await createOrder(fixture, '6m', 'buyername+other@googlemail.com', 'REF00002');
+  const testOrder = await createOrder(fixture, 'test', 'test@example.com', 'REF00002');
+  for (const order of [buyer1, buyer2, testOrder]) {
+    const request = callbackRequest(order);
+    assert.equal((await fixture.request('/api/webhooks/whop', request)).status, 200);
+    assert.equal((await fixture.request('/api/webhooks/whop', request)).status, 200);
+  }
+  const self = await createOrder(fixture, '1m', 'first.last@gmail.com');
+  assert.equal((await fixture.request('/api/webhooks/whop', callbackRequest(self, { referralCode: 'REF00002' }))).status, 200);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM referrals').get().count, 1);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM referral_rewards').get().count, 0);
+});
+
+test('signed metadata recovers a referral when the pending order is lost', async (context) => {
+  const fixture = await paymentFixture(context);
+  fixture.db.prepare(`
+    INSERT INTO users (email, canonical_email, created_at, referral_code)
+    VALUES ('referrer@example.com', 'referrer@example.com', ?, 'REF00003')
+  `).run(new Date().toISOString());
+  const order = await createOrder(fixture, '1m', 'buyer@example.com', 'REF00003');
+  fixture.db.prepare('DELETE FROM checkout_orders WHERE order_id = ?').run(order.orderId);
+  assert.equal((await fixture.request('/api/webhooks/whop', callbackRequest(order, { referralCode: 'REF00003' }))).status, 200);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM referrals').get().count, 1);
+});
+
+test('parallel referrals extend an existing paid license and failed reward mail can be retried', async (context) => {
+  const emails = [];
+  let failReward = true;
+  const fixture = await paymentFixture(context, {
+    sendEmail: async (message) => {
+      if (message.to === 'referrer@example.com' && failReward) throw new Error('delivery failed');
+      emails.push(message);
+    }
+  });
+  fixture.db.prepare(`
+    INSERT INTO users (email, canonical_email, created_at, referral_code)
+    VALUES ('referrer@example.com', 'referrer@example.com', ?, 'REF00004')
+  `).run(new Date().toISOString());
+  const existingKey = 'ABCDE-FGHIJ-KLMNO-PQRST';
+  const expiry = new Date(Date.now() + 10 * 86400000).toISOString();
+  fixture.db.prepare(`
+    INSERT INTO licenses ("key", status, expires_at, created_at, email, plan)
+    VALUES (?, 'active', ?, ?, 'referrer@example.com', 'paid')
+  `).run(existingKey, expiry, new Date().toISOString());
+  const orders = await Promise.all(['one', 'two', 'three'].map((name) =>
+    createOrder(fixture, '1m', `${name}@example.com`, 'REF00004')
+  ));
+  const responses = await Promise.all(orders.flatMap((order) => [
+    fixture.request('/api/webhooks/whop', callbackRequest(order)),
+    fixture.request('/api/webhooks/whop', callbackRequest(order))
+  ]));
+  assert.ok(responses.every((response) => response.status === 200));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM referrals').get().count, 3);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM referral_rewards').get().count, 1);
+  assert.equal(Date.parse(fixture.db.prepare('SELECT expires_at FROM licenses WHERE "key" = ?').get(existingKey).expires_at),
+    Date.parse(expiry) + 30 * 86400000);
+  const reward = fixture.db.prepare('SELECT * FROM referral_rewards').get();
+  assert.equal(reward.license_key, existingKey);
+  assert.equal(reward.email_status, 'pending');
+  failReward = false;
+  fixture.db.prepare('UPDATE referral_rewards SET email_locked_until = 0 WHERE id = ?').run(reward.id);
+  fixture.handlers.retryPendingReferralEmails();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fixture.db.prepare('SELECT email_status FROM referral_rewards WHERE id = ?').get(reward.id).email_status, 'sent');
+  assert.equal(emails.filter((message) => message.to === 'referrer@example.com').length, 1);
+});
+
+test('a reward persistence failure rolls back the payment and referral for retry', async (context) => {
+  const fixture = await paymentFixture(context);
+  fixture.db.prepare(`
+    INSERT INTO users (email, canonical_email, created_at, referral_code)
+    VALUES ('referrer@example.com', 'referrer@example.com', ?, 'REF00005')
+  `).run(new Date().toISOString());
+  for (const buyer of ['one', 'two']) {
+    const order = await createOrder(fixture, '1m', `${buyer}@example.com`, 'REF00005');
+    assert.equal((await fixture.request('/api/webhooks/whop', callbackRequest(order))).status, 200);
+  }
+  const third = await createOrder(fixture, '1m', 'three@example.com', 'REF00005');
+  fixture.db.exec(`
+    CREATE TRIGGER reject_reward BEFORE INSERT ON referral_rewards
+    BEGIN SELECT RAISE(ABORT, 'reward unavailable'); END;
+  `);
+  assert.equal((await fixture.request('/api/webhooks/whop', callbackRequest(third))).status, 500);
+  assert.equal(fixture.db.prepare('SELECT status FROM checkout_orders WHERE order_id = ?').get(third.orderId).status, 'pending');
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM referrals').get().count, 2);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM referral_rewards').get().count, 0);
+  fixture.db.exec('DROP TRIGGER reject_reward');
+  assert.equal((await fixture.request('/api/webhooks/whop', callbackRequest(third))).status, 200);
+  assert.equal(fixture.db.prepare('SELECT count(*) AS count FROM referral_rewards').get().count, 1);
+});
 
 test('checkout sends each configured plan to Whop and returns the purchase URL and order ID', async (context) => {
   const fixture = await paymentFixture(context);
